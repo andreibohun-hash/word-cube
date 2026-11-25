@@ -80877,7 +80877,8 @@ const CFG = {
   FACE: 0.84,            // сторона наклейки-грани
   FOV: 30,               // поле зрения камеры, град
   FIT: 0.92,             // доля кадра, которую занимает фигура при стартовом повороте
-  YAW0: 0.62, PITCH0: 0.42, PITCH_MAX: 1.3,   // стартовый поворот и предел наклона, рад
+  YAW0: 0.62, PITCH0: 0.42, PITCH_MAX: 1.3,   // стартовый поворот и предел наклона, рад (предел действует только при PITCH_FREE = false)
+  PITCH_FREE: true,      // наклон без предела: фигуру можно перевернуть через верх и низ, полный оборот в любую сторону (Андрей, 25.11.2026)
   YAW_FLAT: 0.26, PITCH_FLAT: 0.2,           // стартовый поворот плоских фигур (силуэт почти анфас)
   DROP_MS: 460,          // падение кубика при появлении фигуры
   DROP_H: 3.2,           // с какой высоты падает кубик, м
@@ -82373,10 +82374,16 @@ function faceUp(n, camUp, cur, hyst){
   for (const u of [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]]) if (!best || dot(u) > dot(best) + 1e-9) best = u;
   return cur && dot(cur) >= dot(best) - hyst ? cur.slice() : best.slice();
 }
-// Базис наклейки грани с нормалью d (модель, DIRS) при повороте стоя M и выбранных верхах stick { top, bot } (координаты D):
+// Боковые грани при свободном наклоне (CFG.PITCH_FREE): фигура перевёрнута (экранный верх смотрит против +y вида) — подписи боков
+// переворачиваются вместе с ней, чтобы читаться. → 1 (верх подписи по +y) или −1; cur — текущее, держится в полосе ±hyst у ребра.
+function sideUp(camUp, cur, hyst){
+  hyst = hyst === undefined ? UI_CFG.STICK_HYST : hyst;
+  return cur === -1 ? (camUp[1] > hyst ? 1 : -1) : (camUp[1] < -hyst ? -1 : 1);
+}
+// Базис наклейки грани с нормалью d (модель, DIRS) при повороте стоя M и выбранных верхах stick { top, bot, side } (координаты D):
 // → { n, up } в координатах модели. Без поворота и с верхами по умолчанию (top −z, bot +z) — прежний FACE_ROT.
 function faceBasis(d, M, stick){
-  const nD = mulMV(M, d), upD = nD[1] === 0 ? [0, 1, 0] : nD[1] > 0 ? stick.top : stick.bot;
+  const nD = mulMV(M, d), upD = nD[1] === 0 ? [0, stick.side === -1 ? -1 : 1, 0] : nD[1] > 0 ? stick.top : stick.bot;
   return { n: d.slice(), up: mulMV(transposeM(M), upD) };
 }
 // Дистанция камеры, при которой точки P (координаты D относительно центра вращения) в ракурсе (yaw, pitch) влезают в кадр
@@ -83170,7 +83177,7 @@ const V = { ok: false, meshes: [], crateMeshes: [], debris: [], pick: [], chains
   // pan — сдвиг щипком в плоскости экрана, piv — центр вращения (середина рамки живых после подгонки), zoomFit — масштаб
   // завершённой подгонки (U3) и pivFit — её центр, camTw — твин масштаба/сдвига/центра, stickFade — кроссфейд наклеек
   pre: new THREE.Quaternion(), preM: quarterM(0, 0), upAx: new THREE.Vector3(0, 1, 0), fwdAx: new THREE.Vector3(0, 0, 1),
-  stick: { top: [0, 0, -1], bot: [0, 0, 1] }, pan: [0, 0], piv: new THREE.Vector3(), zoomFit: 1, pivFit: new THREE.Vector3(), camTw: null, stickFade: null,
+  stick: { top: [0, 0, -1], bot: [0, 0, 1], side: 1 }, pan: [0, 0], piv: new THREE.Vector3(), zoomFit: 1, pivFit: new THREE.Vector3(), camTw: null, stickFade: null,
   // финал (задача 17): ghosts — золотые кубики силуэта { g, mat, home, born, d }, glintT — начало блика, glintOn 0/1/2; entryT — когда
   // началась волна входа (entryBorn), entryEnd — когда лёг её последний кубик, entryOpen — повтор входа начат и не закрыт в журнале
   ghosts: [], glintT: 0, glintOn: 0, entryT: 0, entryEnd: 0, entryOpen: false };
@@ -83444,7 +83451,7 @@ function buildScene(L){
   V.preM = up.M; V.pre.setFromRotationMatrix(new THREE.Matrix4().set(...up.M[0], 0, ...up.M[1], 0, ...up.M[2], 0, 0, 0, 0, 1));
   V.upAx.fromArray(mulMV(MT, [0, 1, 0])); V.fwdAx.fromArray(mulMV(MT, [0, 0, 1]));
   const cu0 = viewRotInv([0, 1, 0], sv.yaw, sv.pitch);
-  V.stick = { top: faceUp([0, 1, 0], cu0), bot: faceUp([0, -1, 0], cu0) };
+  V.stick = { top: faceUp([0, 1, 0], cu0), bot: faceUp([0, -1, 0], cu0), side: sideUp(cu0) };
   V.pan = [0, 0]; V.piv.set(0, 0, 0); V.zoomFit = 1; V.pivFit.set(0, 0, 0); V.camTw = null; G.clothTap = null;
   V.deepLook = !!(L.spec && L.spec.deep);   // глубокий уровень (v3): грани у соседа не рисуются, ядро без наклеек (deepCull)
   if (up.turns) log('event', 'upright', 'axis=' + 'xyz'[up.axis] + ' turns=' + up.turns + ' aspect=' + up.aspect0.toFixed(2) + '→' + up.aspect1.toFixed(2));
@@ -83617,7 +83624,8 @@ function camTick(){
     log('fx.end', c.name, 'zoom=' + V.zoom.toFixed(2));
   }
 }
-const clampPitch = (p) => Math.max(-CFG.PITCH_MAX, Math.min(CFG.PITCH_MAX, p));
+// Наклон: при CFG.PITCH_FREE предела нет — угол приводится к (−π, π] (доворот к цели и возврат идут коротким путём); иначе ±PITCH_MAX.
+const clampPitch = (p) => CFG.PITCH_FREE ? p - 2 * Math.PI * Math.ceil((p - Math.PI) / (2 * Math.PI)) : Math.max(-CFG.PITCH_MAX, Math.min(CFG.PITCH_MAX, p));
 const easeOutBack = (t) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
 // Кубик-виновник проигрыша в момент t: пока его фишка летит к лотку и обратно — спрятан; вернулась — дважды вспыхивает
 // красным (LOSE_FLASH_MS, с таким же промежутком) и трясётся с затухающей амплитудой LOSE_SHAKE_M; под окном — покачивается.
@@ -83768,12 +83776,13 @@ const sameV = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 function stickerUpdate(why, yaw, pitch, instant){
   if (!V.ok || !G.s || !V.meshes.length) return false;
   const cu = viewRotInv([0, 1, 0], yaw === undefined ? V.yaw : yaw, pitch === undefined ? V.pitch : pitch);
-  const top = faceUp([0, 1, 0], cu, V.stick.top), bot = faceUp([0, -1, 0], cu, V.stick.bot), ch = [];
+  const top = faceUp([0, 1, 0], cu, V.stick.top), bot = faceUp([0, -1, 0], cu, V.stick.bot), side = sideUp(cu, V.stick.side), ch = [];
   if (!sameV(top, V.stick.top)) ch.push(1);
   if (!sameV(bot, V.stick.bot)) ch.push(-1);
+  if (side !== (V.stick.side === -1 ? -1 : 1)) ch.push(0);   // фигуру перевернули — подписи боковых граней тоже (PITCH_FREE)
   if (!ch.length) return false;
   stickFadeEnd();
-  V.stick = { top, bot };
+  V.stick = { top, bot, side };
   const fade = !instant && !REDUCED && G.screen === 'game', faded = [];
   V.meshes.forEach((m) => {
     if (!m || !m.g.visible || m.gone || (m.reveal && !m.revealDone)) return;
@@ -83789,7 +83798,7 @@ function stickerUpdate(why, yaw, pitch, instant){
   });
   chainRelayout();
   if (faded.length){ V.stickFade = { t: now(), faded, mats: [...new Set(faded.map(x => x.src))] }; log('fx.start', 'stickers', why + ' faces=' + faded.length); }
-  log('event', 'stickers', why + ' top=' + top.join(',') + ' bot=' + bot.join(','));
+  log('event', 'stickers', why + ' top=' + top.join(',') + ' bot=' + bot.join(',') + ' side=' + side);
   return true;
 }
 function stickFadeTick(t){
@@ -85672,7 +85681,8 @@ cv.addEventListener('pointerdown', (e) => {
     return;
   }
   if (touches.size > 2) return;
-  down = { id: e.pointerId, x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, lt: now(), moved: false, vy: 0, vp: 0, t0: now(), hold: -1, loupe: false };
+  down = { id: e.pointerId, x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, lt: now(), moved: false, vy: 0, vp: 0, t0: now(), hold: -1, loupe: false,
+    flip: Math.cos(V.pitch) < 0 ? -1 : 1 };   // фигура перевёрнута (PITCH_FREE) — горизонтальный жест крутит в обратную сторону, чтобы поверхность шла за пальцем; знак — на весь жест
   G.winkAfter = null;
   if (V.spin){ V.spin = null; stickerUpdate('catch'); }   // поймали инерцию — подписи по ракурсу, где фигура остановилась
   if (V.tween){ V.tween = null; stickerUpdate('cut'); }   // доворот прерван пальцем — подписи по ракурсу, где он остановился
@@ -85697,8 +85707,8 @@ cv.addEventListener('pointermove', (e) => {
   }
   if (!down.moved) return;
   const dx = e.clientX - down.lx, dy = e.clientY - down.ly, t = now(), dt = Math.max(1, t - down.lt);
-  V.yaw += dx * CFG.DRAG_RAD_PER_PX; V.pitch = clampPitch(V.pitch + dy * CFG.DRAG_RAD_PER_PX);
-  down.vy = down.vy * 0.5 + (dx * CFG.DRAG_RAD_PER_PX / dt * 1000) * 0.5;
+  V.yaw += down.flip * dx * CFG.DRAG_RAD_PER_PX; V.pitch = clampPitch(V.pitch + dy * CFG.DRAG_RAD_PER_PX);
+  down.vy = down.vy * 0.5 + (down.flip * dx * CFG.DRAG_RAD_PER_PX / dt * 1000) * 0.5;
   down.vp = down.vp * 0.5 + (dy * CFG.DRAG_RAD_PER_PX / dt * 1000) * 0.5;
   down.lx = e.clientX; down.ly = e.clientY; down.lt = t;
 });
