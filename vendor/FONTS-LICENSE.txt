@@ -1,0 +1,4 @@
+Fredoka (fredoka-latin.woff2) и Nunito (nunito-latin.woff2) — SIL Open Font License 1.1, Google Fonts, латиница.
+Fredoka: Copyright 2016 The Fredoka Project Authors. Nunito: Copyright 2014 The Nunito Project Authors.
+
+Noto Color Emoji (noto-color-emoji.ttf) — SIL Open Font License 1.1, Google (из системного образа Android 15). Используется вне Apple-устройств.
