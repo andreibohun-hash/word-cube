@@ -80954,8 +80954,18 @@ function peelDepth(tiles, crates){
 
 // Ключи категорий, которые уровню li брать нельзя: категории трёх предыдущих уровней (правило «категория не ближе 3 уровней»).
 // Предыдущие уровни берутся из кэша buildLevel, поэтому уровень li зависит от всей цепочки 0..li−1 — она детерминирована.
+// Замороженный запрет (spec.avoid в записи линейки; tune3 ставит его уровням сразу за переподобранными, Word v3 — 11–13 с 25.11):
+// уровень берёт ровно этот список и не зависит от предыдущих, а предыдущие в пределах 3 уровней сами обходят его категории
+// (запрет вперёд) — поэтому правка начала линейки не сдвигает дальние уровни. Хвост за концом линейки — без заморозки.
 const AVOID_BACK = 3;
-function avoidFor(li){ const out = []; for (let k = 1; k <= AVOID_BACK; k++) if (li - k >= 0) out.push(...buildLevel(li - k).catKeys); return out; }
+function avoidFor(li){
+  if (li < LEVELS.length && LEVELS[li].avoid) return LEVELS[li].avoid.slice();
+  const out = []; for (let k = 1; k <= AVOID_BACK; k++) if (li - k >= 0) out.push(...buildLevel(li - k).catKeys);
+  for (let k = 1; k <= AVOID_BACK; k++){ const j = li + k; if (j < LEVELS.length && LEVELS[j].avoid) out.push(...frozenLevel(j).catKeys); }
+  return out;
+}
+// Уровень с замороженным запретом — без цепочки предыдущих (в кэш buildLevel: то же, что построил бы он).
+function frozenLevel(j){ if (!LEVEL_CACHE.has(j)) LEVEL_CACHE.set(j, buildLevelFrom(levelSpec(j), j, LEVELS[j].avoid)); return LEVEL_CACHE.get(j); }
 
 // Статическая часть уровня: позиции, кто на каком кубике, соседи, лёд (tile.ice), загадки (tile.mystery), цепи (tile.chain).
 // Детерминирована по номеру (mulberry32 от сида).
@@ -81356,7 +81366,7 @@ function idealTrace(L, split){
 }
 const median = (a) => { if (!a.length) return -1; const b = a.slice().sort((x, y) => x - y), h = b.length >> 1; return b.length % 2 ? b[h] : (b[h - 1] + b[h]) / 2; };
 // Замеры уровня v3. runs — прогонов слабого и среднего (CFG.DEEP_RUNS), from — первый сид (CFG.DEEP_SEED; контроль — другой).
-// → dur: расчётная длительность, мин (ходы идеального × темп); ideal: { win, peak, forced — доля ходов в лоток };
+// → ice: вмороженных кубиков; dur: расчётная длительность, мин (ходы идеального × темп); ideal: { win, peak, forced — доля ходов в лоток };
 //   weak / mid: { lose — доля первого проигрыша, place — медиана места проигрыша (доля снятых кубиков), early — доля проигрышей
 //   раньше CFG.EARLY_LOSS }; weak.revive / weak.slot — доля побед слабого с одним ревайвом (+1 место лотка) / рекламным слотом.
 function deepMeasure(L, runs, from){
@@ -81368,15 +81378,24 @@ function deepMeasure(L, runs, from){
     return { lose: lose / runs, win: win / runs, place: median(places), early: places.length ? places.filter(p => p < CFG.EARLY_LOSS).length / places.length : 0 }; };
   const weak = bot(CFG.BOT_WEAK_ERR, null), mid = bot(CFG.BOT_MID_ERR, null);
   weak.revive = bot(CFG.BOT_WEAK_ERR, 'revive').win; weak.slot = bot(CFG.BOT_WEAK_ERR, 'slot').win;
-  return { n, T: L.tiles.length, dur: ideal.moves * tempo / 60, ideal: { win: ideal.win, peak: ideal.peak, forced: ideal.moves ? ideal.tray / ideal.moves : 0, moves: ideal.moves }, weak, mid };
+  return { n, T: L.tiles.length, ice: L.tiles.filter(t => t.ice).length, dur: ideal.moves * tempo / 60,
+    ideal: { win: ideal.win, peak: ideal.peak, forced: ideal.moves ? ideal.tray / ideal.moves : 0, moves: ideal.moves }, weak, mid };
 }
 // Коридоры v3 (бриф PRT-26, 23.11.2026): длительность, доля первого проигрыша слабого и среднего, пик лотка идеального — по номеру
 // уровня и полосе (spec.band: onboard / easy / mid / hard); на средних и сложных ещё место проигрыша слабого и ревайв.
+// 3–10 — по номеру уровня (start, 25.11: «сложность начинается рано… 4-й или даже 3-й — рано»): 3–6 без льда (ice [0, 0]) и soft —
+// место проигрыша и ранние не проверяются (без льда недостижимы, замер 23.11), пик лотка не требуется; 7 — знакомство со льдом,
+// вморожено 3–6; 8–9 — как средние и сложные; длительность 2–3 мин.
 const DEEP_BANDS = {
   onboard: { dur: [0.5, 1.5], weak: [0, 0.10], mid: [0, 0.05], peak: 0 },                       // 1–2 (1-й — Brick: длительность не проверяется)
-  early: { easy: { dur: [2, 4], weak: [0.10, 0.20], mid: [0, 0.05], peak: 0 },                    // 3–10
-           mid:  { dur: [2, 4], weak: [0.25, 0.40], mid: [0.05, 0.15], peak: 2 },
-           hard: { dur: [2, 4], weak: [0.40, 0.55], mid: [0.10, 0.25], peak: 2 } },
+  start: { 3: { dur: [2, 3], weak: [0, 0.10], mid: [0, 0.03], peak: 0, ice: [0, 0], soft: 1 },   // первая большая фигура
+           4: { dur: [2, 3], weak: [0.10, 0.18], mid: [0, 0.05], peak: 0, ice: [0, 0], soft: 1 },
+           5: { dur: [2, 3], weak: [0, 0.12], mid: [0, 0.03], peak: 0, ice: [0, 0], soft: 1 },     // передышка
+           6: { dur: [2, 3], weak: [0.18, 0.25], mid: [0, 0.08], peak: 0, ice: [0, 0], soft: 1 },
+           7: { dur: [2, 3], weak: [0, 0.15], mid: [0, 0.05], peak: 0, ice: [3, 6] },               // знакомство со льдом
+           8: { dur: [2, 3], weak: [0.25, 0.35], mid: [0.05, 0.15], peak: 2 },                       // средний: ленты, лёд, замок на 2
+           9: { dur: [2, 3], weak: [0.40, 0.50], mid: [0.10, 0.25], peak: 2 },                       // первый сложный, с замком
+           10: { dur: [2, 3], weak: [0, 0.20], mid: [0, 0.05], peak: 0 } },                          // передышка
   late:  { easy: { dur: [3, 5], weak: [0.15, 0.25], mid: [0, 0.08], peak: 0 },                    // 11–50
            mid:  { dur: [3, 5], weak: [0.35, 0.50], mid: [0.10, 0.20], peak: 0 },
            hard: { dur: [3, 5], weak: [0.55, 0.70], mid: [0.20, 0.35], peak: 3 } },
@@ -81385,7 +81404,7 @@ const DEEP_BANDS = {
   REVIVE: { mid: 0.85, hard: 0.75 },   // слабый с одним ревайвом (+1 место лотка) выигрывает не реже
   PEAK_MAX: 3,              // пик лотка идеального не больше: при 4 из 4 любая ошибка — проигрыш («одна ошибка не обрекает уровень»)
 };
-function deepCorridor(n, band){ return band === 'onboard' || n <= 2 ? DEEP_BANDS.onboard : (n <= 10 ? DEEP_BANDS.early : DEEP_BANDS.late)[band]; }
+function deepCorridor(n, band){ return band === 'onboard' || n <= 2 ? DEEP_BANDS.onboard : n <= 10 ? DEEP_BANDS.start[n] : DEEP_BANDS.late[band]; }
 // Промахи замера M (deepMeasure) мимо коридора уровня: [] — в коридоре. tol — допуск на шум замера (tune — 0, аудит — 0).
 function deepJudge(M, n, band, tol){
   tol = tol || 0; const c = deepCorridor(n, band), out = [], e = 1e-9;
@@ -81396,9 +81415,10 @@ function deepJudge(M, n, band, tol){
   if (M.ideal.peak > DEEP_BANDS.PEAK_MAX) out.push('пик лотка ' + M.ideal.peak + ' — одна ошибка обрекает');
   if (out1(M.weak.lose, c.weak)) out.push('слабый ' + Math.round(100 * M.weak.lose) + '%');
   if (out1(M.mid.lose, c.mid)) out.push('средний ' + Math.round(100 * M.mid.lose) + '%');
+  if (c.ice && M.ice !== undefined && (M.ice < c.ice[0] || M.ice > c.ice[1])) out.push('лёд ' + M.ice);
   if (band === 'mid' || band === 'hard'){
-    if (M.weak.place < DEEP_BANDS.PLACE_MED - tol - e) out.push('место ' + Math.round(100 * M.weak.place) + '%');
-    if (M.weak.early > DEEP_BANDS.EARLY_MAX + tol + e) out.push('ранних ' + Math.round(100 * M.weak.early) + '%');
+    if (!c.soft && M.weak.place < DEEP_BANDS.PLACE_MED - tol - e) out.push('место ' + Math.round(100 * M.weak.place) + '%');
+    if (!c.soft && M.weak.early > DEEP_BANDS.EARLY_MAX + tol + e) out.push('ранних ' + Math.round(100 * M.weak.early) + '%');
     if (M.weak.revive < DEEP_BANDS.REVIVE[band] - tol - e) out.push('ревайв ' + Math.round(100 * M.weak.revive) + '%');
   }
   return out;
@@ -82130,7 +82150,7 @@ function catsClosed(s){
 function trayCount(sn){ return { text: 'Tray ' + sn.buffer.length + '/' + sn.bufCap, danger: trayDanger(sn) }; }
 
 // --- признаки и карточки «Новое» (UX-волны, задача 9) ---
-// Флаг в сейве (save.seen) для каждой карточки «Новое»: механики (уровни spec.intro: v2 — 40/80/120, Word v3 — 3/12/21) и признаки Picto.
+// Флаг в сейве (save.seen) для каждой карточки «Новое»: механики (уровни spec.intro: v2 — 40/80/120, Word v3 — 7/12/21) и признаки Picto.
 const INTRO_SEEN = { ice: 'introIce', mystery: 'introMystery', chain: 'introChain', traits: 'introProp' };
 // Какую карточку «Новое» показать перед уровнем: механику уровня (spec.intro), иначе «Colors & traits», если в уровне есть
 // категория-признак (isTrait(key); у Word его нет), — только не виденную (seen — save.seen). null — без карточки.
@@ -82178,6 +82198,10 @@ function mechCandidates(s, kind, isVisible){
   return legalMoves(s).filter(fit).map(i => { const sc = moveScore(s, i); return { i, g: sc >= G0 ? 1 : 0, v: seen(i) ? 1 : 0, sc }; })
     .sort((a, b) => b.g - a.g || b.v - a.v || b.sc - a.sc || a.i - b.i).map(x => x.i);
 }
+// Кандидаты руки знакомства с механикой: есть хороший ход (≥ HINT_GOOD_SCORE) — только хорошие. guideTarget берёт первый ВИДИМЫЙ
+// кандидат, и при закрытом с ракурса хорошем ходе рука вставала на видимый ход в лоток (Word v3, 7-й, 25.11: карточка «Fast food»
+// за «Sports» — рука на «Soda»); теперь хороший не виден — доворот к нему, как у Hint. Хороших нет — все, как было.
+function mechGuideCands(s, cands){ const G0 = UI_CFG.HINT_GOOD_SCORE, good = cands.filter(i => moveScore(s, i) >= G0); return good.length ? good : cands; }
 // Встречи механик (сейв mechMet: { kind: [li, …] } — уровни первых MECH_MEET_MAX встреч). Уровень li с механиками kinds:
 // новая встреча записывается; пульс без текста — на второй и третьей (первая — знакомство с карточкой и рукой).
 // → { met — новый объект (вход не меняется), pulse — механики для пульса }.
@@ -82224,8 +82248,8 @@ function boosterState(save, li, noIntro){
   return out;
 }
 // Бустер не открывается на уровне-знакомстве с механикой (там своё обучение: карточка «New» и первый ход вместе — рука и пульс
-// «FREE» на кнопке спорили бы с ним): номер from (с нуля) сдвигается на первый следующий уровень без intro. Word v3 — лёд на 3-м,
-// Hint на 4-м, Magnet на 5-м; линейка v2 (Picto) — без изменений (на 3-м и 5-м знакомств нет).
+// «FREE» на кнопке спорили бы с ним): номер from (с нуля) сдвигается на первый следующий уровень без intro. Word v3 — лёд на 7-м
+// (с 25.11; 23–25.11 был на 3-м — Hint сдвигался на 4-й): Hint на 3-м, Magnet на 5-м, как в линейке v2 (Picto) — там знакомств нет.
 function boostFromFree(from, levels){ let li = from; while (levels && levels[li] && levels[li].intro) li++; return li; }
 // С каким бустером на уровне li знакомить рукой и тостом: 'intro' и показан меньше чем на BOOST_HAND_LEVELS уровнях
 // (save.boostersHand[k] — на скольких уже показан); Hint раньше Magnet, но Hint, показанный дважды, Magnet не держит.
@@ -82570,17 +82594,17 @@ function dailyClaim(save, ds){
 const LEVELS = [
 {"n":1,"shape":"slab","K":3,"props":0,"bury":0.16,"ice":0,"mystery":0,"chains":0,"band":"onboard","intro":null,"seed":101132},
 {"n":2,"shape":"cactus3","K":4,"band":"onboard","intro":null,"deep":1,"seed":302351,"mix":10,"dw":4,"thaw":0,"frost":0,"mystery":0,"chains":0},
-{"n":3,"shape":"star3","K":7,"band":"easy","intro":"ice","deep":1,"seed":303730,"mix":10,"dw":12,"thaw":2,"frost":0.9,"mystery":0,"chains":0},
-{"n":4,"shape":"bell3","K":6,"band":"mid","intro":null,"deep":1,"seed":308402,"mix":10,"dw":0,"thaw":2,"frost":0.6,"mystery":0,"chains":0,"swaps":[[17,19],[20,10],[14,15],[13,10],[15,21],[12,14],[1,11],[15,17],[19,8],[20,8],[2,7],[12,18],[20,14],[3,9],[4,9],[2,12],[5,1],[17,22],[23,11],[16,4],[14,9],[4,22],[18,11],[16,12],[10,23],[5,17],[3,2],[4,13],[17,16],[13,3],[21,4],[16,17],[15,14],[13,20],[18,21],[2,17],[0,12],[21,8]]},
-{"n":5,"shape":"acorn3","K":6,"band":"hard","intro":null,"deep":1,"seed":310780,"mix":16,"dw":0,"thaw":3,"frost":0.85,"mystery":0,"chains":0,"swaps":[[6,9],[7,10],[16,0],[4,13],[8,17],[10,1],[8,7],[12,2],[8,14],[9,1],[7,5],[2,4],[23,6],[13,16],[2,4],[4,9],[14,4],[10,13],[22,12],[11,2],[32,12],[14,22],[22,12],[10,5],[5,20],[0,2],[16,23],[12,5],[32,16],[15,8],[10,18],[23,11],[12,4],[16,3],[7,4],[22,8],[10,7],[7,12],[6,20],[17,10],[17,5],[23,16],[32,23],[14,9],[4,2],[8,7],[8,12],[21,2],[16,10],[11,9],[11,23],[13,23],[8,32],[14,7],[23,13],[12,7],[10,8],[3,20],[20,5],[32,23],[20,4],[23,13],[4,23],[15,8],[2,17],[8,9],[10,8],[12,1],[20,15],[1,12],[13,3],[15,11]]},
-{"n":6,"shape":"bunny3","K":9,"band":"easy","intro":null,"deep":1,"seed":308015,"mix":3,"dw":4,"thaw":3,"frost":0.6,"mystery":0,"chains":0},
-{"n":7,"shape":"bee4","K":6,"band":"mid","intro":null,"deep":1,"seed":307581,"mix":6,"dw":8,"thaw":3,"frost":0.8,"mystery":0,"chains":0,"swaps":[[11,24],[6,14],[8,11],[0,2],[23,8],[20,10],[19,9],[4,8],[3,22],[24,3],[24,2],[14,17],[19,1],[24,8],[3,9],[12,18],[2,5],[11,19],[3,17],[24,13],[9,1],[22,9],[14,27],[13,8],[1,6],[21,5],[7,0],[10,20],[7,21],[12,18],[23,15],[10,8],[27,7],[23,15],[22,12],[14,16],[14,4],[6,1],[4,16],[15,27],[22,20],[13,8],[10,4],[5,7],[12,10],[18,9],[10,3],[7,4],[11,7],[10,24],[21,2],[24,6],[9,22],[10,14],[4,3],[24,14],[27,15],[15,3],[24,15],[24,1],[19,5],[11,21],[27,9],[26,12],[27,3],[24,22],[14,11],[22,15],[11,7],[19,10],[13,12],[6,23],[0,9],[10,18],[1,4],[26,4],[26,20],[21,19],[24,14],[10,15],[18,20],[12,20],[20,24],[5,7]]},
-{"n":8,"shape":"bear3","K":7,"band":"hard","intro":null,"deep":1,"seed":311328,"mix":3,"dw":8,"thaw":3,"frost":1,"mystery":0,"chains":0,"swaps":[[15,18],[31,22],[19,5],[0,6],[8,22],[22,15],[14,10],[16,4],[20,17],[1,11],[6,19],[34,17],[3,8],[23,25],[24,16],[17,18],[18,15],[6,24],[13,10],[19,5],[31,4],[9,31],[21,22],[25,9],[15,17],[10,21],[9,5],[22,20],[21,5],[15,8],[22,24],[14,22],[16,23],[25,0],[0,34],[34,4],[19,8],[21,3],[32,4],[15,11],[14,11],[4,10],[6,23],[32,23],[21,32],[1,25],[13,1],[7,18],[21,13],[17,25],[9,3],[20,4],[34,11],[3,15],[5,23],[21,4],[6,20],[8,12],[9,34],[12,15],[23,19],[15,25],[5,12],[8,5],[8,1],[7,0],[13,2],[0,32],[20,1],[21,19],[21,19],[4,13],[22,9],[5,12]]},
-{"n":9,"shape":"tree3","K":9,"band":"easy","intro":null,"deep":1,"seed":309340,"mix":3,"dw":8,"thaw":3,"frost":1,"mystery":0,"chains":0},
-{"n":10,"shape":"cloud3","K":8,"band":"mid","intro":null,"deep":1,"seed":312680,"mix":6,"dw":4,"thaw":2,"frost":1,"mystery":0,"chains":0,"swaps":[[15,34],[9,2],[16,10],[25,5],[24,2],[20,9],[32,11],[24,8],[0,24],[22,23],[19,2],[32,13],[32,8],[5,8],[10,17],[35,33],[3,0],[11,23],[3,0],[34,15],[23,3],[15,9],[19,4]]},
-{"n":11,"shape":"crown3","K":7,"band":"hard","intro":null,"deep":1,"seed":312579,"mix":6,"dw":0,"thaw":3,"frost":1,"mystery":0,"chains":0,"swaps":[[29,11],[22,12],[17,0],[25,30],[31,12],[5,31],[24,10],[19,2],[15,11],[9,3],[17,21],[30,20],[19,0],[9,15],[9,14],[17,11],[6,17],[24,0],[14,19],[4,13],[26,28],[2,24],[17,10],[4,25],[23,21],[2,3],[0,20],[9,23],[9,30],[27,7],[9,11],[12,10],[31,3],[0,31],[2,22],[22,9],[29,13],[24,29],[29,31],[31,24],[15,4],[11,9],[27,16],[24,28],[17,25],[25,24],[20,11],[22,29],[28,0],[1,16],[21,26],[8,2],[11,29],[20,25],[11,25],[23,10],[28,19],[25,4],[31,29],[23,28],[25,7],[2,6],[17,26],[28,17],[21,19],[9,29],[24,29],[7,8],[18,1],[4,6],[11,5],[28,17],[19,26],[7,10],[21,0],[15,1],[26,14],[30,1],[23,0],[10,3],[12,26],[25,14],[31,24],[2,23],[2,17]]},
-{"n":12,"shape":"lantern3","K":9,"band":"easy","intro":"mystery","deep":1,"seed":312811,"mix":10,"dw":4,"thaw":2,"frost":0.9,"mystery":3,"chains":0},
-{"n":13,"shape":"house3","K":8,"band":"mid","intro":null,"deep":1,"seed":319037,"mix":3,"dw":8,"thaw":3,"frost":0.8,"mystery":3,"chains":0,"swaps":[[18,10],[2,4],[16,4],[4,12],[32,1]]},
+{"n":3,"shape":"star3","K":7,"band":"easy","intro":null,"deep":1,"seed":303249,"mix":10,"dw":8,"thaw":0,"frost":0,"mystery":0,"chains":0},
+{"n":4,"shape":"pig3","K":7,"band":"mid","intro":null,"deep":1,"seed":304887,"mix":100,"dw":8,"thaw":0,"frost":0,"mystery":0,"chains":0},
+{"n":5,"shape":"cathead3","K":7,"band":"easy","intro":null,"deep":1,"seed":305637,"mix":40,"dw":0,"thaw":0,"frost":0,"mystery":0,"chains":0},
+{"n":6,"shape":"robot3","K":7,"band":"mid","intro":null,"deep":1,"seed":308126,"mix":40,"dw":0,"thaw":0,"frost":0,"mystery":0,"chains":0},
+{"n":7,"shape":"mushroom3","K":7,"band":"easy","intro":"ice","deep":1,"seed":309357,"mix":10,"dw":4,"thaw":3,"frost":0.25,"mystery":0,"chains":0},
+{"n":8,"shape":"bee4","K":7,"band":"mid","intro":null,"deep":1,"seed":310810,"mix":6,"dw":0,"thaw":3,"frost":0.8,"mystery":0,"chains":0,"swaps":[[21,3],[5,4],[8,20],[26,25],[8,9],[22,19],[19,6],[2,0]]},
+{"n":9,"shape":"bear3","K":9,"band":"hard","intro":null,"deep":1,"seed":309340,"mix":3,"dw":8,"thaw":5,"frost":1,"mystery":0,"chains":0,"swaps":[[31,17],[34,23],[5,18],[21,14],[15,21],[17,10],[31,0],[14,31],[8,3],[20,21],[18,16],[14,13],[10,15],[6,7],[15,19],[17,1],[25,5],[23,12],[11,15],[21,3],[2,10],[6,19],[13,14],[24,7],[24,14],[7,6],[21,7],[7,0],[23,3],[20,6],[12,31],[16,4],[23,33],[13,17],[25,12],[24,8],[19,21],[17,23],[6,33],[18,19],[17,21],[16,25],[13,33],[24,8],[25,6],[10,33],[19,31],[31,19],[7,16],[25,31],[0,14],[33,14],[10,9],[19,11],[15,13],[19,5],[14,21],[3,16],[5,12],[3,5],[23,24],[23,19],[33,13],[7,33],[19,15],[21,5],[23,12],[17,25],[20,23],[0,1],[23,6],[3,19],[21,11],[25,3],[5,10],[4,6],[17,4],[4,15],[34,14],[22,12],[16,15],[21,15],[25,34],[2,21],[11,34],[25,19],[22,25],[25,3],[17,24],[21,25],[21,18],[18,12],[7,33],[21,19],[8,22],[33,31],[4,25],[17,8],[16,4],[24,34],[31,5],[33,15],[4,7],[17,24],[24,22],[10,16],[17,33],[16,11],[25,11],[22,34],[34,7],[20,14],[20,23],[15,8],[25,10],[31,25],[7,14],[31,22],[14,0],[15,1],[12,1],[12,23],[19,25],[12,18],[3,25],[17,24],[21,1],[25,33],[23,34],[5,24],[19,17],[34,6],[9,22],[3,7],[22,16],[22,16],[23,22],[10,19],[3,6],[5,0],[6,20],[5,21],[7,2],[23,17],[24,15],[6,19],[34,13],[16,3],[17,11],[13,10],[6,20]]},
+{"n":10,"shape":"tree3","K":8,"band":"easy","intro":null,"deep":1,"seed":312236,"mix":6,"dw":0,"thaw":3,"frost":1,"mystery":0,"chains":0},
+{"n":11,"shape":"crown3","K":7,"band":"hard","intro":null,"deep":1,"seed":312579,"mix":6,"dw":0,"thaw":3,"frost":1,"mystery":0,"chains":0,"swaps":[[29,11],[22,12],[17,0],[25,30],[31,12],[5,31],[24,10],[19,2],[15,11],[9,3],[17,21],[30,20],[19,0],[9,15],[9,14],[17,11],[6,17],[24,0],[14,19],[4,13],[26,28],[2,24],[17,10],[4,25],[23,21],[2,3],[0,20],[9,23],[9,30],[27,7],[9,11],[12,10],[31,3],[0,31],[2,22],[22,9],[29,13],[24,29],[29,31],[31,24],[15,4],[11,9],[27,16],[24,28],[17,25],[25,24],[20,11],[22,29],[28,0],[1,16],[21,26],[8,2],[11,29],[20,25],[11,25],[23,10],[28,19],[25,4],[31,29],[23,28],[25,7],[2,6],[17,26],[28,17],[21,19],[9,29],[24,29],[7,8],[18,1],[4,6],[11,5],[28,17],[19,26],[7,10],[21,0],[15,1],[26,14],[30,1],[23,0],[10,3],[12,26],[25,14],[31,24],[2,23],[2,17]],"avoid":["Farm","Clothes","Shapes","Drinks","School","Landscapes","Flowers","Countries","Vehicles","Desserts","Birds","Money","Family","Sleep","Languages","Asian food","Sizes","Vegetables","Wild animals","Colors","Numbers","Trees","Cooking","Shoes"]},
+{"n":12,"shape":"lantern3","K":9,"band":"easy","intro":"mystery","deep":1,"seed":312811,"mix":10,"dw":4,"thaw":2,"frost":0.9,"mystery":3,"chains":0,"avoid":["Camping","Ocean","Insects","Wedding","Movie genres","Body","Dog breeds","Farm","Clothes","Shapes","Drinks","School","Landscapes","Flowers","Countries","Vehicles","Desserts","Birds","Money","Family","Sleep","Languages","Asian food","Sizes"]},
+{"n":13,"shape":"house3","K":8,"band":"mid","intro":null,"deep":1,"seed":319037,"mix":3,"dw":8,"thaw":3,"frost":0.8,"mystery":3,"chains":0,"swaps":[[18,10],[2,4],[16,4],[4,12],[32,1]],"avoid":["Shoes","Games","Time units","Fabrics","Jewelry","Dances","Capitals","Meat","Mail","Camping","Ocean","Insects","Wedding","Movie genres","Body","Dog breeds","Farm","Clothes","Shapes","Drinks","School","Landscapes","Flowers","Countries"]},
 {"n":14,"shape":"owl3","K":9,"band":"hard","intro":null,"deep":1,"seed":316457,"mix":3,"dw":8,"thaw":5,"frost":1,"mystery":0,"chains":0,"swaps":[[15,4],[13,6],[18,32],[5,0],[11,33],[21,14],[15,17],[4,26],[1,18],[31,16],[32,15],[33,4],[11,25],[20,18],[7,24],[6,4],[15,32],[17,3],[4,11],[34,15],[20,21],[23,2],[15,24],[19,4],[22,13],[15,11],[23,26],[7,19],[19,16],[4,20],[10,15],[7,23],[16,31],[26,8],[10,26],[13,2],[7,30],[16,10],[15,25],[23,17],[17,22],[0,5],[21,5],[24,16],[9,12],[22,25],[11,31],[7,3],[34,5],[6,25],[12,38],[31,12],[17,24],[9,12],[17,31],[19,4],[22,12],[0,25],[10,17],[18,19],[5,12],[11,21],[30,14],[1,18],[14,3],[38,11],[11,12],[31,2],[1,18]]},
 {"n":15,"shape":"penguin3","K":8,"band":"easy","intro":null,"deep":1,"seed":317910,"mix":10,"dw":8,"thaw":3,"frost":0.9,"mystery":0,"chains":0},
 {"n":16,"shape":"pumpkin3","K":9,"band":"mid","intro":null,"deep":1,"seed":317217,"mix":10,"dw":8,"thaw":3,"frost":1,"mystery":2,"chains":0,"swaps":[[35,36],[10,3],[28,17],[18,45],[3,1],[19,15],[33,32],[29,6],[21,30],[8,33],[36,20],[36,2],[33,35],[5,23],[23,5],[9,10],[9,36],[30,29],[30,11],[21,45],[16,29],[19,11],[20,15],[16,22],[33,20],[28,8],[19,35],[16,22],[1,8],[21,33],[16,0],[30,35],[13,29],[45,16],[33,20],[23,33],[35,22]]},
@@ -84626,7 +84650,7 @@ function goto(screen, payload){
   if (screen === 'levels'){
     // карта глав (задача 21): главы по 20 уровней (chapterMap), вертикальная дорожка-змейка узлов. Пройденный — золотой с ✓ и
     // звездой Perfect, текущий (последний открытый) — нефритовый с кольцом, закрытый — замок (Unlock all открывает).
-    // Уровни-знакомства (spec.intro: v2 — 40/80/120, Word v3 — 3/12/21) — «ворота»: значок механики и подпись «New: Ice». За концом линейки (хвост) — 10 глав,
+    // Уровни-знакомства (spec.intro: v2 — 40/80/120, Word v3 — 7/12/21) — «ворота»: значок механики и подпись «New: Ice». За концом линейки (хвост) — 10 глав,
     // текущий на последнем узле, ниже — «Endless · Level N». Прокрутка — к текущему; «Unlock all (test)» — ссылкой внизу.
     const M = chapterMap({ maxLevel: G.save.maxLevel, unlockAll: G.save.unlockAll, stars: G.save.stars, levels: LEVELS }), U = UI_CFG;
     const MECH_NAMES = { ice: 'Ice', mystery: 'Mystery', chain: 'Chain' };
@@ -84957,7 +84981,7 @@ function tickToasts(){
 const CHAIN_SVG = '<svg viewBox="0 0 92 30" width="46" height="15" aria-hidden="true">' + [0, 1, 2, 3, 4].map(k => k % 2
   ? '<rect x="' + (10 + k * 18 - 9) + '" y="12" width="18" height="6" rx="3" fill="#d9a441" stroke="#8f6118" stroke-width="1.5"/>'
   : '<ellipse cx="' + (10 + k * 18) + '" cy="15" rx="11" ry="8" fill="none" stroke="#8f6118" stroke-width="6.5"/><ellipse cx="' + (10 + k * 18) + '" cy="15" rx="11" ry="8" fill="none" stroke="#d9a441" stroke-width="4"/>').join('') + '</svg>';
-// Новые механики: карточка «Новое» перед уровнем-знакомством (spec.intro: v2 — 40/80/120, Word v3 — 3/12/21: лёд, загадка, цепь), один раз:
+// Новые механики: карточка «Новое» перед уровнем-знакомством (spec.intro: v2 — 40/80/120, Word v3 — 7/12/21: лёд, загадка, цепь), один раз:
 // флаг в сейве — INTRO_SEEN (ЛОГИКА UI; ставит только GOT IT, в режиме без сохранения не пишется). В бесконечном хвосте
 // intro снят. traits — «Colors & traits» перед первым уровнем с категорией-признаком (Picto, T3.5; introKey): текст,
 // признак-образец и картинки — GAME.traitsCard игры (у Word карточки нет).
@@ -85064,7 +85088,7 @@ function mechStep(){
   const msg = MECH_TIPS[mg.kind];
   if (G.s.moves > mg.moves){ G.mechGuide = null; toast(msg); return; }         // сходил сам — объяснение без руки
   V.spin = null;
-  const m = guideTarget(mechCandidates(G.s, mg.kind, (i) => tileVisible(i)));   // сначала соседи видимых кубиков механики
+  const m = guideTarget(mechGuideCands(G.s, mechCandidates(G.s, mg.kind, (i) => tileVisible(i))));   // хорошие ходы (скрытый — доворот), внутри — соседи видимых кубиков механики
   if (m < 0){ G.mechGuide = null; toast(msg); log('event', 'mech.step', mg.kind + ' none'); return; }
   guideSet('mech', m, { msg, dim: false });
   // кубики механики, к которым относится цель (лёд/«?» рядом, напарник по цепи): ни одного не видно — держать на них
