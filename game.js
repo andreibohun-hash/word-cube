@@ -207,6 +207,10 @@ const SHAPE_NAMES = { duo: 'Dice', slab: 'Brick', stairs: 'Stairs', cube3: 'Cube
 // Загадка: кубик-элемент под «?» тапается вслепую и открывается, когда убран соседний кубик (spec.mystery — сколько спрятать).
 // Цепь: два соседних кубика-элемента скованы (tile.chain — id напарника, иначе −1); тап по одному забирает оба,
 // второму не хватило места — проигрыш (spec.chains — сколько пар).
+// Сундук (Word v3, версия 11): ящик фигуры с монетами (LEVEL_CHESTS — какой ящик уровня, crate.chest 1 — обычный, 2 — золотой).
+// Как ящик, он «открывается», когда убран соседний кубик (crate 1 → 2), но не исчезает сам: его тапают (openChest) — монеты,
+// клетка свободна. В лоток не идёт, слотов не трогает; для победы его нужно снять. Боты берут его сразу (takeChests, без случайности),
+// поэтому замеры с сундуком те же, что с ящиком на его месте.
 // Игра даёт блоками ниже: LEVELS (УРОВНИ) и pickContent / CONTENT_CFG (СОДЕРЖИМОЕ). Правила читают их
 // только внутри функций, поэтому блоки могут стоять ниже ПРАВИЛ.
 const CFG = {
@@ -214,6 +218,12 @@ const CFG = {
   CAT_OPEN: 2,           // открыто сразу; остальные — за рекламу
   BUF_SLOTS: 4,          // слотов буфера сразу
   BUF_BONUS: 1,          // доп. слотов буфера за рекламу
+  BUF_MAX: 6,            // гнёзд лотка в интерфейсе (с рекламным): лоток уровня ≤ 5 (tray_slots, облегчение), +1 за рекламу/ревайв
+  // Облегчение по полосе и уровню (удалённый конфиг, версия 11): лоток и открытые слоты категорий у полосы spec.band — не меньше
+  // глобальных (BUF_SLOTS / CAT_OPEN); spec.tray / spec.cat_open — то же для одного уровня (level_overrides). Только в сторону облегчения.
+  TRAY_BY_BAND: {}, CAT_OPEN_BY_BAND: {},
+  // Сундук (версия 11): монет за обычный и золотой, с какой позиции линейки (chest_coins / chest_gold_coins / chest_from_level)
+  CHEST_COINS: 10, CHEST_GOLD_COINS: 25, CHEST_FROM: 8,
   MIN_ITEMS: 3,          // минимум элементов в категории уровня
   MAX_ITEMS: 8,          // максимум элементов в категории уровня
   GEN_TRIES: 60,         // попыток генерации уровня, пока жадный бот не пройдёт
@@ -331,20 +341,47 @@ function peelDepth(tiles, crates){
 // 300 генераций на старте). Уровень хвоста за концом линейки берёт ровно категории своего шаблона (новый сид — другая раскладка
 // и другие слова из тех же категорий): хвост идёт по кругу, поэтому повторы — как в линейке, тоже без цепочки.
 // Без таблицы (Picto) — как раньше: категории предыдущих уровней из кэша buildLevel, уровень li зависит от цепочки 0..li−1.
-const AVOID_BACK = 3;
+// Запрет вперёд: замороженный уровень j (spec.avoid) не дальше AVOID_FWD (spec.fw уровня) впереди закрывает свои категории, если уровень в его окне (версия 11: 57–68 заморожены при
+// переподборе 45–56 — их отпечатки те же; запрет вперёд на всё окно 51–300 (до 12) съедал словарь: 102 категории, по 7–9 на уровень).
+// Порядок уровней (LEVEL_ORDER, ключ level_order, версия 11): оболочка переставляет LEVELS по позициям (setLevelOrder), а содержимое
+// уровня — запрет категорий, таблица LEVEL_CATS, сундук — остаётся за его номером в levels.json (spec.n): srcIdx и LEVEL_SRC.
+const AVOID_BACK = 3, AVOID_FWD = 3;
+let LEVEL_SRC = null;                                           // линейка в порядке levels.json, пока порядок переставлен (иначе null)
+function levelsSrc(){ return LEVEL_SRC || LEVELS; }
+function srcIdx(li){ return LEVEL_SRC && li < LEVELS.length && LEVELS[li].n ? LEVELS[li].n - 1 : li; }
 function catsTable(){ return typeof LEVEL_CATS !== 'undefined' && LEVEL_CATS && LEVEL_CATS.length === LEVELS.length ? LEVEL_CATS : null; }
 function avoidFor(li){
   if (li < LEVELS.length && LEVELS[li].avoid) return LEVELS[li].avoid.slice();
-  const tab = catsTable(), out = [];
+  const tab = catsTable(), out = [], SRC = levelsSrc();
   if (tab && li >= LEVELS.length){
-    const own = tab[tailBase(li)], K = levelSpec(li).K;
+    const own = tab[srcIdx(tailBase(li))], K = levelSpec(li).K;
     if (own.length === K && typeof CATEGORIES !== 'undefined') return CATEGORIES.map(c => c.name).filter(k => !own.includes(k));
     li = tailBase(li);                                          // K шаблона правили (level_overrides) — запрет по окну шаблона
   }
-  const back = (li < LEVELS.length && LEVELS[li].aw) || AVOID_BACK;
+  if (tab) li = srcIdx(li);                                     // с таблицей — по номерам levels.json (порядок позиций не важен)
+  const back = (li < SRC.length && SRC[li].aw) || AVOID_BACK;
   for (let k = 1; k <= back; k++) if (li - k >= 0) out.push(...(tab ? tab[li - k] : buildLevel(li - k).catKeys));
-  for (let k = 1; k <= AVOID_BACK; k++){ const j = li + k; if (j < LEVELS.length && LEVELS[j].avoid) out.push(...(tab ? tab[j] : frozenLevel(j).catKeys)); }
+  const fw = (li < SRC.length && SRC[li].fw) || AVOID_FWD;      // spec.fw — своё окно вперёд (tune3, версия 11: переподобранные 45–56)
+  for (let k = 1; k <= fw; k++){ const j = li + k; if (j < SRC.length && SRC[j].avoid && k <= (SRC[j].aw || AVOID_BACK)) out.push(...(tab ? tab[j] : frozenLevel(j).catKeys)); }
   return out;
+}
+// Порядок уровней: order — индексы записей levels.json (с 0) по позициям, полная перестановка (parseLevelOrder в ЛОГИКЕ UI) или null —
+// как в levels.json. Знакомства с механиками (spec.intro) — по первой встрече в новом порядке (levelMechs). Кэш уровней сбрасывается.
+function levelMechs(sp){ return { ice: sp.deep ? sp.frost > 0 && (sp.thaw || 0) < sp.K : sp.ice > 0, mystery: sp.mystery > 0, chain: sp.chains > 0 }; }
+function setLevelOrder(order){
+  const src = LEVEL_SRC || LEVELS.slice();
+  const next = order ? order.map(i => src[i]) : src.slice();
+  if (!LEVEL_SRC) src.forEach(sp => { sp.intro0 = sp.intro === undefined ? null : sp.intro; });   // знакомства levels.json — для отката
+  LEVELS.length = 0; LEVELS.push(...next); LEVEL_SRC = order ? src : null;
+  const met = {};
+  for (const sp of LEVELS){
+    if (!order){ sp.intro = sp.intro0; continue; }
+    // первая ещё не встреченная механика уровня; две новые сразу — карточка у первой, вторая — на следующем уровне с ней
+    const m = levelMechs(sp), k = ['ice', 'mystery', 'chain'].find(x => m[x] && !met[x]) || null;
+    sp.intro = sp.intro0 && !(sp.intro0 in m) ? sp.intro0 : k;   // знакомство не с механикой (Picto: признаки) — как было
+    if (k && sp.intro === k) met[k] = 1;
+  }
+  LEVEL_CACHE.clear();
 }
 // Уровень с замороженным запретом — без цепочки предыдущих (в кэш buildLevel: то же, что построил бы он).
 function frozenLevel(j){ if (!LEVEL_CACHE.has(j)) LEVEL_CACHE.set(j, buildLevelFrom(levelSpec(j), j, LEVELS[j].avoid)); return LEVEL_CACHE.get(j); }
@@ -360,9 +397,24 @@ function buildLevel(li){
   // avoidFor тянет предыдущие уровни; недостающие строим по порядку снизу вверх — без глубокой рекурсии на дальних уровнях.
   // С таблицей категорий (catsTable) — только сам уровень.
   let from = li; if (!catsTable()) while (from > 0 && !LEVEL_CACHE.has(from - 1)) from--;
-  for (let j = from; j <= li; j++) LEVEL_CACHE.set(j, buildLevelFrom(levelSpec(j), j, avoidFor(j)));
+  for (let j = from; j <= li; j++) LEVEL_CACHE.set(j, markChests(buildLevelFrom(levelSpec(j), j, avoidFor(j)), j));
   return LEVEL_CACHE.get(li);
 }
+// Сундук уровня li (позиция): запись таблицы LEVEL_CHESTS (Word, levels.chest.json — по номеру уровня в levels.json, пишет
+// chests.mjs) — [x, y, z, золотой 0/1] ящика фигуры или 0. С позиции CFG.CHEST_FROM; хвост за концом линейки — сундук шаблона
+// (ящики — часть фигуры, раскладка от сида не зависит). Без таблицы (Picto) и в уровне дня сундуков нет.
+function chestSpot(li){
+  if (typeof LEVEL_CHESTS === 'undefined' || !LEVEL_CHESTS || LEVEL_CHESTS.length !== LEVELS.length || li + 1 < CFG.CHEST_FROM) return null;
+  return LEVEL_CHESTS[srcIdx(li < LEVELS.length ? li : tailBase(li))] || null;
+}
+function markChests(L, li){
+  const sp = chestSpot(li); L.chestN = 0;
+  if (!sp) return L;
+  const c = L.crates.find(q => q.x === sp[0] && q.y === sp[1] && q.z === sp[2]);
+  if (c && L.crateAdj.some(a => a.includes(c.id))){ c.chest = sp[3] ? 2 : 1; L.chestN = 1; }   // откроется, только если рядом есть кубик
+  return L;
+}
+function chestCoins(c){ return c.chest === 2 ? CFG.CHEST_GOLD_COINS : CFG.CHEST_COINS; }
 // Тот же генератор по готовой спецификации, без кэша (тесты, подбор сидов, показ фигуры). li — номер уровня (нет — spec.n − 1);
 // avoid — ключи категорий, которые брать нельзя (нет — пусто). Уровень как в игре: buildLevelFrom(spec, li, avoidFor(li)).
 function buildLevelFrom(spec, li, avoid){
@@ -508,16 +560,27 @@ function finishLevel(li, spec, tiles, crates, catKeys, catNames, sizes, maxD){
     catNames: catNames.slice(), catKeys: catKeys.slice(), catTotal: sizes.slice(), maxDepth: maxD };
 }
 
-function newState(L){
+// Лоток и открытые слоты категорий уровня: глобальные (tray_slots / cat_slots_open), облегчение полосы (TRAY_BY_BAND / CAT_OPEN_BY_BAND)
+// и уровня (spec.tray / spec.cat_open, level_overrides) — берётся наибольшее; лоток ≤ BUF_MAX − BUF_BONUS (гнездо рекламы остаётся).
+function levelEase(spec){
+  const b = spec && spec.band, n = (v) => (v | 0) || 0;
+  return { tray: Math.min(CFG.BUF_MAX - CFG.BUF_BONUS, Math.max(CFG.BUF_SLOTS, n(CFG.TRAY_BY_BAND[b]), n(spec && spec.tray))),
+    catOpen: Math.min(CFG.CAT_SLOTS, Math.max(CFG.CAT_OPEN, n(CFG.CAT_OPEN_BY_BAND[b]), n(spec && spec.cat_open))) };
+}
+// extra — мест лотка сверх уровня (оболочка: assist_after_fails), не больше BUF_MAX − BUF_BONUS вместе с лотком уровня.
+function newState(L, extra){
+  const ez = levelEase(L.spec), cap = Math.min(CFG.BUF_MAX - CFG.BUF_BONUS, ez.tray + (extra | 0));
   return { L, li: L.li, alive: new Uint8Array(L.tiles.length).fill(1), crate: new Uint8Array(L.crates.length).fill(1),
-    slots: new Array(CFG.CAT_SLOTS).fill(null), slotOpen: Array.from({ length: CFG.CAT_SLOTS }, (_, i) => i < CFG.CAT_OPEN),
-    buffer: [], bufCap: CFG.BUF_SLOTS, lost: false, lostTile: -1, moves: 0, frozen: Uint8Array.from(L.tiles, t => t.ice ? 1 : 0),
+    slots: new Array(CFG.CAT_SLOTS).fill(null), slotOpen: Array.from({ length: CFG.CAT_SLOTS }, (_, i) => i < ez.catOpen),
+    buffer: [], bufCap: cap, bufBase: cap, lost: false, lostTile: -1, moves: 0, frozen: Uint8Array.from(L.tiles, t => t.ice ? 1 : 0),
     hidden: Uint8Array.from(L.tiles, t => t.mystery ? 1 : 0) };
 }
+// Предел лотка с рекламным местом (ревайв, реклама): лоток уровня + BUF_BONUS, не больше BUF_MAX.
+function trayMax(s){ return Math.min(CFG.BUF_MAX, (s.bufBase || CFG.BUF_SLOTS) + CFG.BUF_BONUS); }
 function createState(li){ return newState(buildLevel(li)); }
 function cloneState(s){
   return { L: s.L, li: s.li, alive: s.alive.slice(), crate: s.crate.slice(), slots: s.slots.map(x => x && { cat: x.cat, left: x.left, total: x.total }),
-    slotOpen: s.slotOpen.slice(), buffer: s.buffer.slice(), bufCap: s.bufCap, lost: s.lost, lostTile: s.lostTile, moves: s.moves, frozen: s.frozen.slice(), hidden: s.hidden.slice() };
+    slotOpen: s.slotOpen.slice(), buffer: s.buffer.slice(), bufCap: s.bufCap, bufBase: s.bufBase, lost: s.lost, lostTile: s.lostTile, moves: s.moves, frozen: s.frozen.slice(), hidden: s.hidden.slice() };
 }
 function snap(s){ return { slots: s.slots.map(x => x && { cat: x.cat, left: x.left, total: x.total }), slotOpen: s.slotOpen.slice(), buffer: s.buffer.slice(), bufCap: s.bufCap }; }
 
@@ -536,7 +599,9 @@ function freeSlot(s){ for (let i = 0; i < s.slots.length; i++) if (s.slotOpen[i]
 // Магнит может снять и вмороженный — лёд уходит с ним; снятая вслепую загадка тоже перестаёт быть загадкой.
 function removeTile(n, i, steps){
   n.alive[i] = 0; n.frozen[i] = 0; n.hidden[i] = 0;
-  for (const c of n.L.crateAdj[i]) if (n.crate[c]){ n.crate[c] = 0; if (steps) steps.push({ k: 'crate', crate: c }); }
+  for (const c of n.L.crateAdj[i]) if (n.crate[c] === 1){
+    if (n.L.crates[c].chest){ n.crate[c] = 2; if (steps) steps.push({ k: 'chestOpen', crate: c }); }   // сундук открылся — ждёт тапа
+    else { n.crate[c] = 0; if (steps) steps.push({ k: 'crate', crate: c }); } }
   for (const o of n.L.nbr[i]) if (o && o.t === 'tile' && n.frozen[o.i]){ n.frozen[o.i] = 0; if (steps) steps.push({ k: 'thaw', tile: o.i }); }
   for (const o of n.L.nbr[i]) if (o && o.t === 'tile' && n.hidden[o.i]){ n.hidden[o.i] = 0; if (steps) steps.push({ k: 'reveal', tile: o.i }); }
 }
@@ -593,12 +658,24 @@ function applyMove(s, i, steps){
   resolve(n, steps);
   return n;
 }
-function isWin(s){ if (s.buffer.length) return false; for (let i = 0; i < s.alive.length; i++) if (s.alive[i]) return false; return true; }
+function isWin(s){ if (s.buffer.length) return false; for (let i = 0; i < s.alive.length; i++) if (s.alive[i]) return false;
+  if (s.L.chestN) for (let c = 0; c < s.crate.length; c++) if (s.crate[c] && s.L.crates[c].chest) return false;   // сундук не снят
+  return true; }
+// Сундук: тап по открытому (crate 2) — монеты (шаг chest), клетка свободна; лёд и загадки соседей, как у ящика, не трогает, ход не считается.
+function chestOpen(s, c){ return !!s.L.crates[c] && !!s.L.crates[c].chest && s.crate[c] === 2; }
+function openChest(s, c, steps){
+  if (!chestOpen(s, c)) return s;
+  const n = cloneState(s); n.crate[c] = 0;
+  if (steps) steps.push({ k: 'chest', crate: c, gold: s.L.crates[c].chest === 2, coins: chestCoins(s.L.crates[c]) });
+  return n;
+}
+// Боты берут открытый сундук сразу, без случайного тапа: состояние — то же, что с ящиком на его месте (ящик ломается тем же ходом).
+function takeChests(s, steps){ if (!s.L.chestN) return s; for (let c = 0; c < s.crate.length; c++) if (s.crate[c] === 2) s = openChest(s, c, steps); return s; }
 function isLose(s){ return s.lost; }
 
 // Реклама-заглушка открывает слот категории / буфера; проигрыш снимается.
 function unlockSlot(s, i, steps){ const n = cloneState(s); n.slotOpen[i] = true; n.lost = false; n.lostTile = -1; if (steps) steps.push({ k: 'unlock', snap: snap(n) }); resolve(n, steps); return n; }
-function unlockBuffer(s, steps){ const n = cloneState(s); n.bufCap = Math.min(CFG.BUF_SLOTS + CFG.BUF_BONUS, n.bufCap + 1); n.lost = false; n.lostTile = -1; if (steps) steps.push({ k: 'unlock', snap: snap(n) }); resolve(n, steps); return n; }
+function unlockBuffer(s, steps){ const n = cloneState(s); n.bufCap = Math.min(trayMax(s), n.bufCap + 1); n.lost = false; n.lostTile = -1; if (steps) steps.push({ k: 'unlock', snap: snap(n) }); resolve(n, steps); return n; }
 
 // Магнит: открытая категория с наибольшим остатком на поле забирает до MAGNET_PULL своих слов откуда угодно.
 function magnet(s, steps){
@@ -669,7 +746,7 @@ function solve(s0, limit){
     if (++nodes > limit) return false;
     const k = key(s); if (seen.has(k)) return false; seen.add(k);
     const ms = legalMoves(s).map(m => [m, moveScore(s, m)]).sort((a, b) => b[1] - a[1]);
-    for (const [m] of ms){ const n = applyMove(s, m); if (n.lost) continue; path.push(m); if (dfs(n)) return true; path.pop(); }
+    for (const [m] of ms){ const n = applyMove(s, m); if (n.lost) continue; path.push(m); if (dfs(takeChests(n))) return true; path.pop(); }
     return false;
   }
   return dfs(s0) ? path.slice() : null;
@@ -678,7 +755,7 @@ function solve(s0, limit){
 // Боты (PROTO-BASE §6): случайный, жадный «внимательный игрок», новичок (жадный с долей случайных тапов).
 function runBot(s, pick){
   let guard = 0;
-  while (!isWin(s) && !s.lost && guard++ < 500){ const m = pick(s); if (m < 0) break; s = applyMove(s, m); }
+  while (!isWin(s) && !s.lost && guard++ < 500){ const m = pick(s); if (m < 0) break; s = takeChests(applyMove(s, m)); }
   return { win: isWin(s), moves: s.moves, buffer: s.buffer.length };
 }
 function greedyRunL(L){ return runBot(newState(L), smartPick); }
@@ -705,7 +782,7 @@ function choiceRate(L){
   while (!isWin(s) && !s.lost && guard++ < 500){
     const ms = legalMoves(s); if (!ms.length) break;
     if (closed){ const d = ms.filter(m => direct(s, m)).length; tot++; if (d > 0 && d < ms.length && s.buffer.length < s.bufCap) ch++; }
-    const steps = []; s = applyMove(s, smartPick(s), steps);
+    const steps = []; s = takeChests(applyMove(s, smartPick(s), steps));
     if (steps.some(x => x.k === 'complete')) closed = true;
   }
   return tot ? ch / tot : 0;
@@ -1335,7 +1412,7 @@ function idleHintMs(li){ return li < UI_CFG.IDLE_EARLY_LEVELS ? UI_CFG.IDLE_HINT
 // свободном открытом: другого ревайва нет, а лишний слот всё равно полезен. Без состояния — как на свежем уровне.
 function reviveOffer(save, s){
   const free = UI_CFG.FREE_REVIVE !== false && !(save && save.freeReviveUsed);   // FREE_REVIVE — ключ free_revive удалённого конфига
-  const tray = !s || s.bufCap < CFG.BUF_SLOTS + CFG.BUF_BONUS, slot = !s || (s.slotOpen.indexOf(false) >= 0 && (freeSlot(s) < 0 || !tray));
+  const tray = !s || s.bufCap < trayMax(s), slot = !s || (s.slotOpen.indexOf(false) >= 0 && (freeSlot(s) < 0 || !tray));
   return { free, kind: tray ? 'tray' : slot ? 'slot' : null, alt: tray && slot ? 'slot' : null };
 }
 // Межуровневая реклама (Андрей 29.10: первая — с 15-го, ключи как в Twist Away): kind 'next' — NEXT LEVEL после победы на уровне
@@ -1884,6 +1961,37 @@ function dailyClaim(save, ds){
   const daily = { last: ds, streak, best: Math.max(d.best || 0, streak), total: (d.total || 0) + 1 };
   return { save: Object.assign({}, save, { coins: ((save && save.coins) || 0) + UI_CFG.DAILY_COINS, daily }), coins: UI_CFG.DAILY_COINS, streak, first: true };
 }
+
+// ——— Версия 11 (PRT-26, 29.11): порядок уровней, облегчение по полосе, помощь после проигрышей, сундук ———
+// level_order: какой уровень (номер в levels.json, с 1) играть на позиции N. → { order: индексы с 0 по позициям (полная перестановка: что
+// не перечислено — следом по возрастанию) | null — как в levels.json, err: null | причина }. Пусто ([], "", null) — null без ошибки.
+// Ошибочный ключ (не массив, не целое, вне 1..N, повтор) отвергается целиком — оболочка пишет причину в журнал.
+function parseLevelOrder(v, N){
+  if (typeof v === 'string'){ if (!v.trim()) return { order: null, err: null }; try { v = JSON.parse(v); } catch (e) { return { order: null, err: 'not JSON' }; } }
+  if (v === null || v === undefined || (Array.isArray(v) && !v.length)) return { order: null, err: null };
+  if (!Array.isArray(v)) return { order: null, err: 'not an array' };
+  const seen = new Set(), out = [];
+  for (const x of v){
+    const n = Number(x);
+    if (!Number.isInteger(n) || n < 1 || n > N) return { order: null, err: 'bad level ' + JSON.stringify(x) + ' (1..' + N + ')' };
+    if (seen.has(n)) return { order: null, err: 'repeated level ' + n };
+    seen.add(n); out.push(n - 1);
+  }
+  for (let i = 0; i < N; i++) if (!seen.has(i + 1)) out.push(i);
+  return { order: out.every((x, i) => x === i) ? null : out, err: null };
+}
+// tray_slots_by_band / cat_open_by_band: { easy, mid, hard } → только целые в [lo, hi]; прочие ключи и значения отбрасываются.
+// Облегчение «не меньше глобального» обеспечивает levelEase (ПРАВИЛА): меньшее значение ничего не меняет.
+function parseBandMap(v, lo, hi){
+  if (typeof v === 'string'){ try { v = JSON.parse(v); } catch (e) { return {}; } }
+  const out = {}; if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const k of ['easy', 'mid', 'hard']){ const n = Number(v[k]); if (Number.isInteger(n) && n >= lo && n <= hi) out[k] = n; }
+  return out;
+}
+// assist_after_fails: после N проигрышей подряд на одном уровне следующая попытка — с +1 местом лотка (0 — выключено).
+function assistExtra(fails, N){ return N > 0 && (fails | 0) >= N ? 1 : 0; }
+// Открытие сундука: монеток в полёте (по одной на COIN_PER_FLY монет, 3–8), частиц вспышки, длительность «подскока» крышки, мс.
+function chestFx(coins, gold){ return { n: Math.max(3, Math.min(8, Math.round((coins | 0) / 3))), sparks: gold ? 26 : 16, pop: gold ? 420 : 320 }; }
 /* КОНЕЦ ЛОГИКИ UI */
 
 /* УРОВНИ */
@@ -1933,29 +2041,29 @@ const LEVELS = [
 {"n":42,"shape":"acorn4","K":8,"band":"easy","intro":null,"deep":1,"seed":343229,"mix":3,"dw":4,"thaw":2,"frost":1,"mystery":0,"chains":0},
 {"n":43,"shape":"cathead4","K":8,"band":"mid","intro":null,"deep":1,"seed":352896,"mix":10,"dw":0,"thaw":2,"frost":1,"mystery":3,"chains":0,"swaps":[[27,20],[17,25],[4,6],[6,37],[15,12],[34,12],[36,33],[6,27],[12,36],[29,36],[6,1],[2,15],[12,22],[8,35]]},
 {"n":44,"shape":"sheep3","K":9,"band":"hard","intro":null,"deep":1,"seed":353239,"mix":3,"dw":4,"thaw":5,"frost":1,"mystery":0,"chains":1,"swaps":[[23,11],[28,35],[7,38],[36,20],[37,26],[33,15],[1,16],[35,6],[0,25],[28,15],[24,7],[18,26],[38,6],[2,1],[12,7],[0,33],[14,0],[21,37],[6,18],[13,7],[43,24],[21,39],[22,11],[6,7],[16,24],[22,33],[22,39],[7,9],[6,9],[2,35],[11,36],[15,17],[16,39],[17,33],[13,38],[26,38],[33,11],[16,9],[21,17],[25,1],[18,2],[19,7],[3,38],[1,7],[5,17],[19,11],[10,26],[35,36],[1,3],[8,21],[23,9],[27,33],[5,0],[0,7],[11,28],[20,37],[36,26],[4,26],[1,35],[43,12],[36,6],[24,5],[24,19],[6,25],[7,13],[26,43],[3,12],[37,12],[3,36],[13,20],[14,5],[5,14],[5,19],[19,6],[5,35],[14,33],[1,27],[3,26],[7,14],[8,1],[3,24],[28,20],[5,7],[10,1]]},
-{"n":45,"shape":"star4","K":8,"band":"easy","intro":null,"deep":1,"seed":347070,"mix":6,"dw":12,"thaw":2,"frost":1,"mystery":0,"chains":0},
-{"n":46,"shape":"koala4","K":9,"band":"mid","intro":null,"deep":1,"seed":357477,"mix":3,"dw":4,"thaw":2,"frost":1,"mystery":2,"chains":1,"swaps":[[13,19],[30,38],[31,40],[10,5],[3,22],[40,38],[6,7]]},
-{"n":47,"shape":"strawberry3","K":8,"band":"hard","intro":null,"deep":1,"seed":348607,"mix":16,"dw":8,"thaw":4,"frost":0.85,"mystery":0,"chains":2,"swaps":[[14,30],[0,30],[8,0],[25,40],[41,19],[27,17],[2,4],[13,7],[1,13],[2,27],[23,12],[25,24],[14,26],[19,7],[29,41],[27,7],[25,2],[9,15],[20,14],[2,23],[29,28],[8,13],[1,30],[2,5],[3,7],[28,9],[27,19],[24,7],[26,24],[12,13],[20,21],[14,21],[12,8],[8,13],[25,41],[13,3],[12,26],[3,27],[26,13],[26,14],[20,16],[24,23],[1,15],[1,11],[41,24],[24,11],[13,5],[6,14],[12,37],[25,12],[23,11],[28,26],[30,7],[10,3],[1,9],[3,21],[37,27],[19,7],[16,17],[1,3],[13,24],[5,14],[19,14],[31,16],[15,9],[8,21],[12,2],[5,0],[10,24],[25,15],[2,25],[27,10],[4,8],[25,26],[27,26],[10,13],[24,25],[17,16],[41,8],[25,26],[19,7],[41,26],[37,20],[10,30],[30,20],[3,0],[25,10],[24,9],[24,8],[20,3],[29,41],[19,10],[19,13],[20,9],[0,37],[27,1],[3,11],[15,40],[19,26],[10,9],[0,21],[11,17],[16,11],[37,1],[41,19],[1,19],[24,21],[20,40],[19,25],[25,28],[10,25],[31,16],[30,11],[30,20],[26,7],[13,24],[29,16],[2,15],[0,26],[25,24],[31,30],[8,15],[25,16],[37,1],[21,16],[15,26],[16,14],[16,23],[1,15],[0,23],[7,23],[17,11]]},
-{"n":48,"shape":"mitten3","K":8,"band":"easy","intro":null,"deep":1,"seed":350948,"mix":3,"dw":4,"thaw":2,"frost":1,"mystery":0,"chains":0},
-{"n":49,"shape":"kettle3","K":8,"band":"mid","intro":null,"deep":1,"seed":359468,"mix":10,"dw":0,"thaw":3,"frost":0.8,"mystery":3,"chains":0,"swaps":[[14,4],[3,11],[14,28],[10,7],[5,14],[15,34],[2,33],[9,12],[17,12],[3,26],[9,22],[10,30],[6,5],[25,19],[9,10],[30,3],[10,27],[30,23],[10,19],[27,22],[5,24],[10,8],[27,26],[10,4],[24,3],[24,8],[5,0],[15,21],[4,10],[9,19],[25,8],[14,30],[15,4],[17,21],[13,1],[13,33],[34,21],[9,3],[9,25]]},
-{"n":50,"shape":"lantern3","K":8,"band":"hard","intro":null,"deep":1,"seed":362216,"mix":3,"dw":4,"thaw":3,"frost":1,"mystery":0,"chains":1,"swaps":[[29,7],[4,8],[35,24],[30,16],[7,1],[13,29],[30,32],[5,18],[35,31],[24,21],[30,13],[18,17],[9,8],[12,9],[12,26],[30,18],[20,1],[21,11],[35,20],[27,5],[1,16],[24,19],[31,10],[26,9],[1,27],[32,27],[4,20],[35,32],[9,18],[7,0],[32,10],[0,3],[10,35],[7,35],[10,18],[19,34],[24,8],[1,31],[9,10],[11,4],[27,30],[8,31],[10,3],[12,31],[19,34],[9,0],[20,14],[18,35],[10,11],[26,27],[10,12],[0,32],[35,31],[7,6],[34,17],[28,0],[1,10],[21,5],[6,3],[21,24],[17,18],[35,32],[3,5],[10,32],[34,12],[9,17],[15,26]]},
-{"n":51,"shape":"bus3","K":8,"band":"easy","intro":null,"deep":1,"seed":354123,"mix":10,"dw":0,"thaw":2,"frost":1,"mystery":0,"chains":0,"aw":12},
-{"n":52,"shape":"cake3","K":9,"band":"mid","intro":null,"deep":1,"seed":361496,"mix":3,"dw":4,"thaw":3,"frost":0.9,"mystery":3,"chains":0,"swaps":[[30,20],[18,30],[21,19],[35,4],[5,19],[28,2],[21,8],[38,11],[7,33],[4,7],[10,12],[35,34],[34,22],[29,32],[29,8],[34,4],[31,5],[19,35],[31,9],[0,20],[34,29],[19,2],[32,31],[11,14],[22,1],[22,28],[3,4],[29,9],[20,6],[13,30],[29,22],[21,34],[28,4],[40,16],[34,7],[2,28],[3,2],[4,35],[4,11],[21,22],[4,19],[10,0],[32,2],[11,2],[17,9],[11,30],[11,29],[4,40],[19,39],[7,9],[14,13],[14,38],[18,28],[10,8],[15,33],[8,30],[17,14],[30,14],[33,12],[22,14],[11,21],[39,19],[10,33],[34,31],[5,7],[2,18],[3,22],[17,18],[3,32],[2,15],[0,7],[29,13],[17,33],[3,4],[5,29],[20,8],[8,17],[40,16],[22,38],[6,40],[18,29],[33,19],[16,17],[6,13],[11,28],[1,9],[9,21],[10,7],[15,20],[29,39],[28,0],[19,2],[7,1],[19,20],[28,19],[31,3],[14,0],[12,40],[33,2],[0,39],[31,32],[32,38],[23,29],[9,40],[38,32],[39,30],[40,0],[21,11],[28,38],[0,40],[4,19],[10,39],[14,30],[17,13],[3,31],[38,31],[11,40],[33,18],[33,32],[31,14],[32,4],[31,4],[8,33],[39,10],[29,1],[11,35],[4,0],[39,31],[9,10],[4,8],[22,9],[3,5],[13,29],[2,0],[30,11],[30,32],[19,7],[22,9],[32,40],[7,31],[15,38],[34,3],[18,15],[21,7],[18,40],[14,21],[29,2]],"aw":12},
-{"n":53,"shape":"gift3","K":8,"band":"hard","intro":null,"deep":1,"seed":357658,"mix":16,"dw":8,"thaw":4,"frost":1,"mystery":0,"chains":2,"swaps":[[26,12],[13,4],[0,26],[41,32],[31,3],[29,17],[29,16],[26,41],[44,29],[13,5],[6,41],[29,5],[13,11],[17,11],[20,19],[17,42],[20,0],[17,44],[16,7],[24,5],[50,10],[28,29],[13,10]],"aw":12},
-{"n":54,"shape":"icecream3","K":9,"band":"easy","intro":null,"deep":1,"seed":356780,"mix":10,"dw":8,"thaw":3,"frost":1,"mystery":2,"chains":0,"aw":12},
-{"n":55,"shape":"rocket3","K":8,"band":"mid","intro":null,"deep":1,"seed":358011,"mix":10,"dw":8,"thaw":3,"frost":0.9,"mystery":2,"chains":1,"swaps":[[1,0],[20,7],[3,7],[2,14],[11,30],[1,0],[2,13],[0,43],[30,3],[3,6],[30,0]],"aw":12},
-{"n":56,"shape":"snail3","K":8,"band":"hard","intro":null,"deep":1,"seed":383144,"mix":10,"dw":4,"thaw":5,"frost":1,"mystery":2,"chains":1,"swaps":[[8,5],[36,26],[7,28],[26,36],[26,32],[9,29],[12,8],[10,9],[13,22],[25,18],[10,25],[20,27],[13,32],[10,9],[22,6],[21,28],[15,4],[23,22],[4,17],[18,8],[20,19],[18,22],[6,21],[5,32],[21,24],[23,32],[9,5],[27,25],[11,14],[33,14],[8,30],[36,18],[18,28],[36,6],[9,19],[14,13],[36,2]],"aw":11},
-{"n":57,"shape":"duck3","K":8,"band":"easy","intro":null,"deep":1,"seed":360362,"mix":6,"dw":12,"thaw":3,"frost":0.8,"mystery":0,"chains":1,"aw":11},
-{"n":58,"shape":"owl3","K":7,"band":"mid","intro":null,"deep":1,"seed":364368,"mix":3,"dw":4,"thaw":3,"frost":0.9,"mystery":0,"chains":2,"swaps":[[1,3],[0,10],[2,5],[33,31],[21,10],[33,19],[9,24],[33,5],[18,8],[15,35],[25,19],[19,30],[12,8],[35,0],[12,34],[32,19],[20,6],[9,36],[12,35],[8,14],[3,18],[5,33],[14,11],[31,3],[24,6],[9,21],[17,9],[19,5],[30,25],[18,10],[33,17],[21,0],[23,24],[0,8],[10,19],[1,15],[23,21],[36,12],[13,3],[17,32],[34,30],[11,9],[6,7],[4,23],[15,9],[23,13],[22,16],[10,9],[5,11],[17,15],[33,7],[18,34],[12,24],[13,6],[25,19],[15,30]],"aw":11},
-{"n":59,"shape":"bell4","K":8,"band":"hard","intro":null,"deep":1,"seed":360456,"mix":3,"dw":8,"thaw":2,"frost":1,"mystery":3,"chains":0,"swaps":[[34,33],[7,14],[7,22],[39,22],[14,9],[31,21],[17,34],[25,2],[2,30],[33,20],[29,10],[29,23],[26,21],[29,28],[12,13],[39,6]],"aw":11},
-{"n":60,"shape":"apple3","K":9,"band":"easy","intro":null,"deep":1,"seed":362242,"mix":6,"dw":8,"thaw":2,"frost":1,"mystery":0,"chains":0,"aw":11},
-{"n":61,"shape":"acorn4","K":8,"band":"mid","intro":null,"deep":1,"seed":369282,"mix":3,"dw":8,"thaw":2,"frost":1,"mystery":2,"chains":0,"swaps":[[16,26],[31,25],[1,23],[0,21],[35,9],[41,25],[16,20],[18,25],[13,25],[26,15],[14,19],[20,18],[1,17],[14,31],[18,9],[32,0],[16,32],[35,19],[35,34],[33,26],[12,25],[5,27],[3,4],[28,22],[23,8],[20,21],[35,31],[28,41],[24,7],[0,2],[10,9],[19,18],[23,27],[8,13],[30,33],[16,14],[0,13],[1,20],[11,28],[0,23]],"aw":11},
-{"n":62,"shape":"tulip3","K":9,"band":"hard","intro":null,"deep":1,"seed":363890,"mix":16,"dw":4,"thaw":5,"frost":1,"mystery":2,"chains":2,"swaps":[[42,15],[32,17],[3,7],[32,45],[8,42]],"aw":11},
-{"n":63,"shape":"house3","K":9,"band":"easy","intro":null,"deep":1,"seed":365713,"mix":10,"dw":0,"thaw":2,"frost":1,"mystery":2,"chains":0,"aw":11},
-{"n":64,"shape":"cake3","K":9,"band":"mid","intro":null,"deep":1,"seed":372124,"mix":6,"dw":8,"thaw":2,"frost":0.8,"mystery":3,"chains":1,"swaps":[[32,24],[13,6],[27,18],[22,13],[19,22],[18,32],[4,17],[17,40],[33,17],[2,15],[34,8],[20,16],[32,40],[23,0],[2,8],[35,24],[4,35],[22,31],[11,7],[19,33],[3,2],[31,32],[19,16],[34,1],[7,12],[14,35],[36,5],[20,0],[23,8],[22,12],[22,21],[23,11],[36,24],[32,12],[24,20],[16,8],[15,7],[4,17],[6,8],[0,24],[9,21],[2,34],[19,14],[37,36],[9,32],[23,17],[21,1],[35,30],[1,3],[27,21],[11,17],[22,5],[13,20],[33,30],[20,35],[3,21],[0,35],[21,19],[3,4],[35,4],[2,0],[32,19],[33,10],[19,3],[35,19],[30,19],[33,19],[6,27],[11,23],[10,4],[2,27],[4,12],[21,11],[13,11],[10,37],[27,31],[32,1],[6,2],[14,8],[32,20],[11,0],[0,12],[11,16],[4,23],[1,31],[1,10],[30,23],[37,2],[0,30],[6,33],[30,12],[40,16],[33,10],[20,16],[31,19],[17,2],[19,6],[22,9],[18,1],[23,32],[12,24],[19,24],[27,6],[15,34],[21,30],[6,15],[4,10],[40,8],[0,5],[35,1],[30,17],[9,18],[35,30],[23,13],[4,37],[37,23],[30,8],[31,16],[4,16],[35,4],[34,11],[16,12],[17,21],[31,9],[33,22],[7,6],[5,35],[14,31],[6,9],[35,12],[23,30],[13,10],[22,18],[23,34],[13,23],[30,32],[30,15],[6,5],[27,14],[7,9],[9,13],[14,33],[24,33],[0,20],[14,23],[23,20],[12,6],[22,30],[11,21],[13,10],[23,24],[7,37],[5,22],[1,5],[33,31],[13,27],[4,20],[7,30],[3,30],[17,10],[30,27],[23,31],[5,16],[23,19],[11,33],[9,8],[4,36],[17,23],[10,17],[13,32],[5,21],[20,2],[24,33],[8,9],[7,16],[7,24],[6,33],[22,17],[20,16],[6,3],[22,23],[12,21],[1,27],[27,32],[8,10],[33,27],[12,15],[24,20],[3,40],[35,40],[21,6],[32,40],[14,23],[33,40],[18,30],[34,20],[7,19],[15,24],[8,17],[34,22]],"aw":11},
-{"n":65,"shape":"gift3","K":8,"band":"hard","intro":null,"deep":1,"seed":365881,"mix":10,"dw":4,"thaw":3,"frost":0.85,"mystery":0,"chains":1,"swaps":[[7,3],[16,19],[12,3],[4,34],[20,30],[3,5],[22,5],[12,7],[15,31],[19,24],[3,10],[18,27],[0,10],[15,28],[15,3],[5,9],[8,9],[2,34],[22,29],[16,20],[6,31],[8,32],[9,0],[7,12],[1,10],[44,2],[21,14],[13,24],[23,8],[44,1],[2,21],[19,15],[16,21],[16,1],[0,4],[23,27],[9,17],[32,44],[19,1],[7,28],[6,15],[9,2],[28,3],[16,45],[34,29],[19,7],[17,21],[15,17],[19,18],[2,25],[24,26],[26,27],[15,1],[25,30],[32,22],[9,30],[29,26],[12,45],[16,2],[19,10],[15,34],[45,12],[5,22],[4,25],[44,18],[26,2],[11,6],[23,4],[0,17],[28,9],[11,4],[30,0],[12,32],[12,24],[28,21],[27,0],[45,11],[21,6],[19,25],[21,45],[28,26],[25,44],[17,23],[28,16],[31,28],[19,34],[27,16],[3,45],[18,31],[31,18],[20,17],[5,11],[23,26],[11,30],[25,27],[21,31],[10,13],[4,23],[19,32],[25,20],[16,8],[25,44],[18,32],[34,18],[34,17],[12,22],[11,0],[32,23],[24,14],[2,19],[34,20],[19,11],[17,12],[22,29],[7,19],[24,32],[32,21],[24,21],[32,21],[23,20],[19,18],[28,3],[4,29],[10,45],[11,28],[14,24],[18,28],[17,0],[3,30],[21,0],[28,20],[17,44],[31,12],[9,7],[19,17],[11,31],[0,44],[10,45],[22,3],[3,23],[0,23],[19,8],[29,9],[19,0],[21,9],[32,10],[13,28],[21,28],[12,23],[45,19],[11,44],[8,44],[10,4],[30,4],[23,11],[3,25],[15,19],[34,0],[6,16],[9,0],[18,16],[0,13],[2,45],[3,10],[20,28],[10,45],[2,4],[30,34],[44,4],[11,13],[19,7],[45,24],[18,17],[10,27],[11,12],[25,30],[11,31],[7,30],[10,44],[16,18],[26,11],[14,10],[24,21],[20,7],[22,27],[2,0],[10,29],[1,6],[25,14],[7,21],[22,17],[6,45],[24,9],[44,24],[21,28]],"aw":11},
-{"n":66,"shape":"fish3","K":7,"band":"easy","intro":null,"deep":1,"seed":367889,"mix":3,"dw":0,"thaw":3,"frost":1,"mystery":0,"chains":0,"aw":11},
-{"n":67,"shape":"rocket3","K":8,"band":"mid","intro":null,"deep":1,"seed":367751,"mix":6,"dw":8,"thaw":3,"frost":1,"mystery":3,"chains":0,"swaps":[[10,24]],"aw":11},
+{"n":45,"shape":"star4","K":8,"band":"easy","intro":null,"deep":1,"seed":347070,"mix":6,"dw":12,"thaw":2,"frost":1,"mystery":0,"chains":0,"fw":12},
+{"n":46,"shape":"koala4","K":9,"band":"mid","intro":null,"deep":1,"seed":359660,"mix":3,"dw":4,"thaw":3,"frost":1,"mystery":2,"chains":1,"swaps":[[3,32],[0,14],[30,23],[4,17]],"fw":12},
+{"n":47,"shape":"strawberry3","K":7,"band":"hard","intro":null,"deep":1,"seed":360743,"mix":6,"dw":0,"thaw":3,"frost":0.85,"mystery":0,"chains":2,"swaps":[[2,12],[4,6],[29,2],[1,12],[9,13],[22,28],[27,16],[1,29],[10,31],[26,0],[27,44],[10,11],[31,24],[14,10],[18,20],[19,8],[27,44],[18,6],[22,9],[4,12],[15,24],[13,19],[29,18],[19,31],[25,23],[24,26],[17,27],[18,25],[27,31],[30,9],[28,16],[29,16],[7,25],[27,28],[25,16],[7,17],[5,4],[10,1],[28,9],[7,17],[23,17],[5,13],[6,2],[23,24],[23,10],[3,12],[44,23],[27,22],[20,2],[1,25],[22,1],[44,28],[18,12],[25,3],[28,1],[20,18],[11,8]],"fw":12},
+{"n":48,"shape":"mitten3","K":8,"band":"easy","intro":null,"deep":1,"seed":350948,"mix":3,"dw":4,"thaw":2,"frost":1,"mystery":0,"chains":0,"avoid":["Sauces","Dances","Zodiac","Emotions","Numbers","Construction","Trees","Languages","Gym","Sewing","Jobs","Greek gods","Fruits","Landscapes","Hats","Car parts","Family","Greek letters","Farm","Months","Circus","Road","Nuts","Body","Science"]},
+{"n":49,"shape":"kettle3","K":7,"band":"mid","intro":null,"deep":1,"seed":365129,"mix":16,"dw":8,"thaw":2,"frost":1,"mystery":3,"chains":0,"swaps":[[28,13],[11,6],[11,4],[34,4],[28,12]],"fw":12},
+{"n":50,"shape":"lantern3","K":9,"band":"hard","intro":null,"deep":1,"seed":352300,"mix":3,"dw":0,"thaw":4,"frost":1,"mystery":0,"chains":1,"swaps":[[34,11],[19,18],[2,23],[23,11],[8,23],[31,11],[18,0],[13,2],[34,16],[35,29],[16,11],[1,7],[27,10],[9,35],[12,27],[6,3],[35,19],[6,7],[12,31],[16,8],[2,4],[26,34],[9,7],[11,13],[19,4],[23,29],[11,26],[28,18],[21,17],[19,6],[28,10],[29,10],[35,17],[34,29],[35,4],[14,18],[19,13],[14,13],[10,29],[33,35],[0,12],[1,18],[16,2],[12,31],[10,15],[34,8],[35,3],[23,8],[9,28],[13,23],[28,26],[29,34],[18,33],[2,24],[17,10],[31,13],[28,35],[14,12],[14,24],[13,21],[23,35],[13,1],[12,1],[4,1]],"fw":12},
+{"n":51,"shape":"bus3","K":8,"band":"easy","intro":null,"deep":1,"seed":354123,"mix":10,"dw":0,"thaw":2,"frost":1,"mystery":0,"chains":0,"aw":12,"avoid":["Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen","Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units","Space","Measures","Spa","City","Dinosaurs","Wild animals","Patterns","Internet","Sauces","Dances","Zodiac","Emotions","Numbers","Construction","Trees","Languages","Gym","Sewing","Jobs","Greek gods","Fruits","Landscapes","Hats","Car parts","Family","Greek letters","Farm","Months","Circus","Road","Nuts","Body","Science","Punctuation","Gadgets","Supermarket","Shapes","Wild West","Pasta","Theme park","Time units","Insects","Numbers","Ocean","Construction","Sleep","Video games","Clothes","Mail","Herbs","Sewing","Cleaning","City","Colors","Cooking","Desserts","Space","Vegetables","Electricity","Makeup","Asian food","Rooms","Trees","Meat","Dog breeds","Money","Pirates","Languages","Road","Garden","Circus","Landscapes","Playground","Baby","Castle","Jobs","Fruits","Shoes","Internet","Herbs","Jewelry","Kitchen"]},
+{"n":52,"shape":"cake3","K":9,"band":"mid","intro":null,"deep":1,"seed":368119,"mix":6,"dw":0,"thaw":2,"frost":1,"mystery":3,"chains":0,"swaps":[[16,18],[17,6],[38,26],[19,39],[34,5],[23,8],[15,40],[16,6],[29,23],[14,4],[2,6],[7,29],[14,5],[38,37],[4,3],[6,1],[38,36],[13,35],[12,14],[4,6],[9,14],[38,26],[16,6],[5,26],[24,33],[16,40],[7,26],[38,20],[38,22],[6,21],[18,40],[35,26],[20,17],[4,8]],"aw":9,"fw":9},
+{"n":53,"shape":"gift3","K":9,"band":"hard","intro":null,"deep":1,"seed":358620,"mix":6,"dw":4,"thaw":4,"frost":1,"mystery":0,"chains":2,"swaps":[[18,23],[11,13],[16,3],[8,31],[13,7],[31,32],[31,14],[0,19],[9,16],[14,18],[20,3],[7,8]],"aw":7,"fw":7},
+{"n":54,"shape":"icecream3","K":9,"band":"easy","intro":null,"deep":1,"seed":356780,"mix":10,"dw":8,"thaw":3,"frost":1,"mystery":2,"chains":0,"aw":12,"avoid":["Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music","Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen","Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units","Space","Measures","Spa","City","Dinosaurs","Wild animals","Patterns","Internet","Sauces","Dances","Zodiac","Emotions","Numbers","Construction","Trees","Languages","Gym","Sewing","Jobs","Greek gods","Fruits","Landscapes","Hats","Car parts","Family","Greek letters","Farm","Months","Circus","Road","Nuts","Body","Science","Punctuation","Gadgets","Supermarket","Shapes","Wild West","Pasta","Theme park","Time units","Insects","Numbers","Ocean","Construction","Sleep","Video games","Clothes","Mail","Herbs","Sewing","Cleaning","City","Colors","Cooking","Desserts","Space","Vegetables"]},
+{"n":55,"shape":"rocket3","K":8,"band":"mid","intro":null,"deep":1,"seed":376030,"mix":6,"dw":8,"thaw":3,"frost":0.8,"mystery":2,"chains":1,"swaps":[[20,22]],"aw":7,"fw":7},
+{"n":56,"shape":"snail3","K":9,"band":"hard","intro":null,"deep":1,"seed":358354,"mix":3,"dw":0,"thaw":5,"frost":1,"mystery":2,"chains":1,"swaps":[[27,1],[23,6],[13,5],[19,21],[18,22],[1,35],[23,4],[18,11],[20,34],[14,1],[32,4],[12,10],[1,0],[15,17],[15,29],[26,2],[35,14],[2,6],[11,10],[24,33],[26,1],[32,12],[32,3],[7,11],[30,6],[12,10],[28,1],[31,36],[9,23],[24,15],[5,33],[36,20],[18,30],[8,12],[6,21]],"aw":5,"fw":5},
+{"n":57,"shape":"duck3","K":8,"band":"easy","intro":null,"deep":1,"seed":360362,"mix":6,"dw":12,"thaw":3,"frost":0.8,"mystery":0,"chains":1,"aw":11,"avoid":["Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music","Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen","Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units","Space","Measures","Spa","City","Dinosaurs","Wild animals","Patterns","Internet","Sauces","Dances","Zodiac","Emotions","Numbers","Construction","Trees","Languages","Gym","Sewing","Jobs","Greek gods","Fruits","Landscapes","Hats","Car parts","Family"]},
+{"n":58,"shape":"owl3","K":7,"band":"mid","intro":null,"deep":1,"seed":364368,"mix":3,"dw":4,"thaw":3,"frost":0.9,"mystery":0,"chains":2,"swaps":[[1,3],[0,10],[2,5],[33,31],[21,10],[33,19],[9,24],[33,5],[18,8],[15,35],[25,19],[19,30],[12,8],[35,0],[12,34],[32,19],[20,6],[9,36],[12,35],[8,14],[3,18],[5,33],[14,11],[31,3],[24,6],[9,21],[17,9],[19,5],[30,25],[18,10],[33,17],[21,0],[23,24],[0,8],[10,19],[1,15],[23,21],[36,12],[13,3],[17,32],[34,30],[11,9],[6,7],[4,23],[15,9],[23,13],[22,16],[10,9],[5,11],[17,15],[33,7],[18,34],[12,24],[13,6],[25,19],[15,30]],"aw":11,"avoid":["Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music","Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen","Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units","Space","Measures","Spa","City","Dinosaurs","Wild animals","Patterns","Internet","Sauces","Dances","Zodiac","Emotions","Numbers","Construction","Trees","Languages"]},
+{"n":59,"shape":"bell4","K":8,"band":"hard","intro":null,"deep":1,"seed":360456,"mix":3,"dw":8,"thaw":2,"frost":1,"mystery":3,"chains":0,"swaps":[[34,33],[7,14],[7,22],[39,22],[14,9],[31,21],[17,34],[25,2],[2,30],[33,20],[29,10],[29,23],[26,21],[29,28],[12,13],[39,6]],"aw":11,"avoid":["Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music","Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen","Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units","Space","Measures","Spa","City","Dinosaurs","Wild animals","Patterns","Internet"]},
+{"n":60,"shape":"apple3","K":9,"band":"easy","intro":null,"deep":1,"seed":362242,"mix":6,"dw":8,"thaw":2,"frost":1,"mystery":0,"chains":0,"aw":11,"avoid":["Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music","Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen","Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units"]},
+{"n":61,"shape":"acorn4","K":8,"band":"mid","intro":null,"deep":1,"seed":369282,"mix":3,"dw":8,"thaw":2,"frost":1,"mystery":2,"chains":0,"swaps":[[16,26],[31,25],[1,23],[0,21],[35,9],[41,25],[16,20],[18,25],[13,25],[26,15],[14,19],[20,18],[1,17],[14,31],[18,9],[32,0],[16,32],[35,19],[35,34],[33,26],[12,25],[5,27],[3,4],[28,22],[23,8],[20,21],[35,31],[28,41],[24,7],[0,2],[10,9],[19,18],[23,27],[8,13],[30,33],[16,14],[0,13],[1,20],[11,28],[0,23]],"aw":11,"avoid":["Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music","Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen"]},
+{"n":62,"shape":"tulip3","K":9,"band":"hard","intro":null,"deep":1,"seed":363890,"mix":16,"dw":4,"thaw":5,"frost":1,"mystery":2,"chains":2,"swaps":[[42,15],[32,17],[3,7],[32,45],[8,42]],"aw":11,"avoid":["Patterns","Drinks","Space","Garden","Sizes","City","Wedding","Movie genres","Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather","Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music"]},
+{"n":63,"shape":"house3","K":9,"band":"easy","intro":null,"deep":1,"seed":365713,"mix":10,"dw":0,"thaw":2,"frost":1,"mystery":2,"chains":0,"aw":11,"avoid":["Punctuation","Landscapes","Kitchen","Pirates","Theater","Theme park","Video games","Clothes","Time units","Patterns","Drinks","Space","Garden","Sizes","City","Wedding","Movie genres","Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry","Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather"]},
+{"n":64,"shape":"cake3","K":9,"band":"mid","intro":null,"deep":1,"seed":372124,"mix":6,"dw":8,"thaw":2,"frost":0.8,"mystery":3,"chains":1,"swaps":[[32,24],[13,6],[27,18],[22,13],[19,22],[18,32],[4,17],[17,40],[33,17],[2,15],[34,8],[20,16],[32,40],[23,0],[2,8],[35,24],[4,35],[22,31],[11,7],[19,33],[3,2],[31,32],[19,16],[34,1],[7,12],[14,35],[36,5],[20,0],[23,8],[22,12],[22,21],[23,11],[36,24],[32,12],[24,20],[16,8],[15,7],[4,17],[6,8],[0,24],[9,21],[2,34],[19,14],[37,36],[9,32],[23,17],[21,1],[35,30],[1,3],[27,21],[11,17],[22,5],[13,20],[33,30],[20,35],[3,21],[0,35],[21,19],[3,4],[35,4],[2,0],[32,19],[33,10],[19,3],[35,19],[30,19],[33,19],[6,27],[11,23],[10,4],[2,27],[4,12],[21,11],[13,11],[10,37],[27,31],[32,1],[6,2],[14,8],[32,20],[11,0],[0,12],[11,16],[4,23],[1,31],[1,10],[30,23],[37,2],[0,30],[6,33],[30,12],[40,16],[33,10],[20,16],[31,19],[17,2],[19,6],[22,9],[18,1],[23,32],[12,24],[19,24],[27,6],[15,34],[21,30],[6,15],[4,10],[40,8],[0,5],[35,1],[30,17],[9,18],[35,30],[23,13],[4,37],[37,23],[30,8],[31,16],[4,16],[35,4],[34,11],[16,12],[17,21],[31,9],[33,22],[7,6],[5,35],[14,31],[6,9],[35,12],[23,30],[13,10],[22,18],[23,34],[13,23],[30,32],[30,15],[6,5],[27,14],[7,9],[9,13],[14,33],[24,33],[0,20],[14,23],[23,20],[12,6],[22,30],[11,21],[13,10],[23,24],[7,37],[5,22],[1,5],[33,31],[13,27],[4,20],[7,30],[3,30],[17,10],[30,27],[23,31],[5,16],[23,19],[11,33],[9,8],[4,36],[17,23],[10,17],[13,32],[5,21],[20,2],[24,33],[8,9],[7,16],[7,24],[6,33],[22,17],[20,16],[6,3],[22,23],[12,21],[1,27],[27,32],[8,10],[33,27],[12,15],[24,20],[3,40],[35,40],[21,6],[32,40],[14,23],[33,40],[18,30],[34,20],[7,19],[15,24],[8,17],[34,22]],"aw":11,"avoid":["Countries","Beach","Animal sounds","Camping","Flowers","Music","Vehicles","Halloween","Asian food","Punctuation","Landscapes","Kitchen","Pirates","Theater","Theme park","Video games","Clothes","Time units","Patterns","Drinks","Space","Garden","Sizes","City","Wedding","Movie genres","Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds","Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry"]},
+{"n":65,"shape":"gift3","K":8,"band":"hard","intro":null,"deep":1,"seed":365881,"mix":10,"dw":4,"thaw":3,"frost":0.85,"mystery":0,"chains":1,"swaps":[[7,3],[16,19],[12,3],[4,34],[20,30],[3,5],[22,5],[12,7],[15,31],[19,24],[3,10],[18,27],[0,10],[15,28],[15,3],[5,9],[8,9],[2,34],[22,29],[16,20],[6,31],[8,32],[9,0],[7,12],[1,10],[44,2],[21,14],[13,24],[23,8],[44,1],[2,21],[19,15],[16,21],[16,1],[0,4],[23,27],[9,17],[32,44],[19,1],[7,28],[6,15],[9,2],[28,3],[16,45],[34,29],[19,7],[17,21],[15,17],[19,18],[2,25],[24,26],[26,27],[15,1],[25,30],[32,22],[9,30],[29,26],[12,45],[16,2],[19,10],[15,34],[45,12],[5,22],[4,25],[44,18],[26,2],[11,6],[23,4],[0,17],[28,9],[11,4],[30,0],[12,32],[12,24],[28,21],[27,0],[45,11],[21,6],[19,25],[21,45],[28,26],[25,44],[17,23],[28,16],[31,28],[19,34],[27,16],[3,45],[18,31],[31,18],[20,17],[5,11],[23,26],[11,30],[25,27],[21,31],[10,13],[4,23],[19,32],[25,20],[16,8],[25,44],[18,32],[34,18],[34,17],[12,22],[11,0],[32,23],[24,14],[2,19],[34,20],[19,11],[17,12],[22,29],[7,19],[24,32],[32,21],[24,21],[32,21],[23,20],[19,18],[28,3],[4,29],[10,45],[11,28],[14,24],[18,28],[17,0],[3,30],[21,0],[28,20],[17,44],[31,12],[9,7],[19,17],[11,31],[0,44],[10,45],[22,3],[3,23],[0,23],[19,8],[29,9],[19,0],[21,9],[32,10],[13,28],[21,28],[12,23],[45,19],[11,44],[8,44],[10,4],[30,4],[23,11],[3,25],[15,19],[34,0],[6,16],[9,0],[18,16],[0,13],[2,45],[3,10],[20,28],[10,45],[2,4],[30,34],[44,4],[11,13],[19,7],[45,24],[18,17],[10,27],[11,12],[25,30],[11,31],[7,30],[10,44],[16,18],[26,11],[14,10],[24,21],[20,7],[22,27],[2,0],[10,29],[1,6],[25,14],[7,21],[22,17],[6,45],[24,9],[44,24],[21,28]],"aw":11,"avoid":["Rivers","Capitals","Tools","Insects","Tastes","Fast food","Birds","Textures","Weather","Countries","Beach","Animal sounds","Camping","Flowers","Music","Vehicles","Halloween","Asian food","Punctuation","Landscapes","Kitchen","Pirates","Theater","Theme park","Video games","Clothes","Time units","Patterns","Drinks","Space","Garden","Sizes","City","Wedding","Movie genres","Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms","Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds"]},
+{"n":66,"shape":"fish3","K":7,"band":"easy","intro":null,"deep":1,"seed":367889,"mix":3,"dw":0,"thaw":3,"frost":1,"mystery":0,"chains":0,"aw":11,"avoid":["Fishing","Books","Hairstyles","Furniture","Detective","Fabrics","Shoes","Superpowers","Rivers","Capitals","Tools","Insects","Tastes","Fast food","Birds","Textures","Weather","Countries","Beach","Animal sounds","Camping","Flowers","Music","Vehicles","Halloween","Asian food","Punctuation","Landscapes","Kitchen","Pirates","Theater","Theme park","Video games","Clothes","Time units","Patterns","Drinks","Space","Garden","Sizes","City","Wedding","Movie genres","Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta","Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms"]},
+{"n":67,"shape":"rocket3","K":8,"band":"mid","intro":null,"deep":1,"seed":367751,"mix":6,"dw":8,"thaw":3,"frost":1,"mystery":3,"chains":0,"swaps":[[10,24]],"aw":11,"avoid":["Games","Electricity","School","Makeup","Baby","Meat","Dog breeds","Fishing","Books","Hairstyles","Furniture","Detective","Fabrics","Shoes","Superpowers","Rivers","Capitals","Tools","Insects","Tastes","Fast food","Birds","Textures","Weather","Countries","Beach","Animal sounds","Camping","Flowers","Music","Vehicles","Halloween","Asian food","Punctuation","Landscapes","Kitchen","Pirates","Theater","Theme park","Video games","Clothes","Time units","Patterns","Drinks","Space","Garden","Sizes","City","Wedding","Movie genres","Wild animals","Construction","Internet","Wild West","Shapes","Measures","Spa","Sauces","Dinosaurs","Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances","Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits","Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets","Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta"]},
 {"n":68,"shape":"cathead4","K":9,"band":"hard","intro":null,"deep":1,"seed":374273,"mix":6,"dw":0,"thaw":5,"frost":0.85,"mystery":3,"chains":1,"swaps":[[33,9],[19,34],[8,30],[30,12],[23,13],[21,37],[35,12],[12,35],[18,15],[28,7],[2,6],[29,16],[23,27],[21,9],[37,0],[8,18],[3,24],[3,33],[18,12],[14,3],[27,25],[6,4],[20,33],[13,17],[33,30],[24,37],[7,21],[35,22],[3,33],[13,7],[1,4],[7,16],[24,10],[2,1],[33,17],[10,0],[36,21],[25,21],[15,10],[3,24],[7,21],[3,16],[28,20],[27,34],[24,35],[29,8],[34,23],[24,2],[27,30],[10,36],[9,27],[20,4],[34,12],[14,13],[21,18],[21,16],[30,17],[7,0],[20,17],[16,37],[14,9],[9,8],[16,12],[36,37],[0,7],[0,34],[15,10],[9,7],[34,33],[7,14],[26,29],[19,9],[13,14],[27,19],[18,8],[33,13],[18,20],[19,23],[9,22],[28,35],[0,17],[14,34],[26,8],[7,8],[27,28],[2,27],[11,27],[22,11],[2,28],[34,30],[36,34],[27,6],[8,22],[26,20],[20,28],[32,21],[9,5],[37,35],[20,21],[37,8],[13,20],[23,28],[24,16],[23,30],[17,19],[28,26],[10,1],[37,20]],"aw":11},
 {"n":69,"shape":"bus3","K":7,"band":"easy","intro":null,"deep":1,"seed":371767,"mix":3,"dw":8,"thaw":3,"frost":1,"mystery":2,"chains":0,"aw":11},
 {"n":70,"shape":"icecream3","K":9,"band":"easy","intro":null,"deep":1,"seed":371666,"mix":10,"dw":4,"thaw":3,"frost":1,"mystery":0,"chains":1,"aw":11},
@@ -2236,18 +2344,18 @@ const LEVEL_CATS = [
 ["Sewing","Cleaning","City","Colors","Cooking","Desserts","Space","Vegetables"],
 ["Numbers","Ocean","Construction","Sleep","Video games","Clothes","Mail","Herbs"],
 ["Punctuation","Gadgets","Supermarket","Shapes","Wild West","Pasta","Theme park","Time units","Insects"],
-["Greek letters","Farm","Months","Circus","Road","Nuts","Body","Science"],
-["Gym","Sewing","Jobs","Greek gods","Fruits","Landscapes","Hats","Car parts","Family"],
-["Sauces","Dances","Zodiac","Emotions","Numbers","Construction","Trees","Languages"],
+["Months","Wedding","Hats","Landscapes","Furniture","Pirates","Jobs","Movie genres"],
+["Shoes","Trees","Birds","Zodiac","Sports","Sauces","Jewelry","Kitchen","Asian food"],
+["Tools","Sleep","Mail","Numbers","Theater","Herbs","Video games"],
 ["Space","Measures","Spa","City","Dinosaurs","Wild animals","Patterns","Internet"],
-["Vehicles","Movie genres","Pirates","Wedding","Drinks","Garden","Sizes","Time units"],
-["Insects","Theme park","Punctuation","Asian food","Clothes","Theater","Video games","Kitchen"],
+["Landscapes","Insects","Tastes","Wedding","Books","Textures","Vehicles"],
+["Pirates","Rivers","Furniture","Capitals","Hairstyles","Metals","Clothes","Cooking","Detective"],
 ["Animal sounds","Flowers","Halloween","Fabrics","Countries","Beach","Camping","Music"],
-["Fishing","Tastes","Fast food","Rivers","Tools","Birds","Textures","Capitals","Weather"],
-["Furniture","Books","Detective","Shoes","Superpowers","Hairstyles","Sports","Jewelry"],
+["Weather","Cleaning","Rooms","Colors","Superpowers","Cheese","Desserts","Vegetables","Fishing"],
+["Supermarket","Breads","Pasta","Garden","Time units","Castle","Punctuation","Drinks","Sizes"],
 ["Electricity","Makeup","Money","Meat","School","Playground","Baby","Games","Dog breeds"],
-["Desserts","Cooking","Castle","Cleaning","Colors","Vegetables","Cheese","Rooms"],
-["Ocean","Breads","Metals","Sleep","Supermarket","Herbs","Mail","Pasta"],
+["Ocean","Asian food","Tools","Sleep","Sports","Mail","Birds","Herbs"],
+["Pirates","Cooking","Vehicles","Tastes","Jewelry","Hairstyles","Video games","Rivers","Books"],
 ["Road","Body","Science","Months","Greek letters","Nuts","Circus","Gadgets"],
 ["Jobs","Gym","Sewing","Greek gods","Car parts","Family","Fruits"],
 ["Emotions","Hats","Trees","Numbers","Farm","Languages","Zodiac","Dances"],
@@ -2493,6 +2601,8 @@ const LEVEL_CATS = [
 ["Tools","Music","Pirates","Insects","Vehicles","Vegetables","Wild West","Measures"],
 ["Nuts","Family","Dances","Languages","Jewelry","Asian food","Greek gods","Meat","Camping"]
 ];
+// Сундуки уровней линейки (cube-levels/chests.mjs) — ящик с монетами, chestSpot / markChests.
+const LEVEL_CHESTS = [0,0,0,0,0,0,0,[3,1,1,0],[3,2,1,1],0,0,0,[3,1,1,0],[2,2,1,0],[3,4,1,0],0,[4,6,1,0],0,0,[3,5,1,0],0,[2,2,1,1],0,[3,4,1,0],0,0,[0,2,1,0],[5,2,1,0],0,0,0,[3,0,2,0],0,[3,3,1,0],[3,1,2,1],0,0,[3,2,2,0],[5,2,1,0],0,0,[4,3,2,1],0,0,0,[3,2,2,0],[4,6,1,0],0,0,[2,6,1,0],[5,3,2,0],0,[3,1,1,1],0,0,[2,3,2,0],0,[2,2,1,0],0,0,[4,3,2,0],0,[3,1,1,0],0,[3,1,1,0],0,0,[2,1,1,1],0,0,0,0,[5,2,1,0],0,0,0,0,0,[3,4,1,1],[3,4,2,0],0,[3,2,1,0],[2,7,1,0],0,0,0,[1,2,2,0],0,[3,3,2,1],0,0,[3,6,2,0],[3,1,1,1],0,[3,1,1,0],0,0,0,[3,0,1,0],[3,4,2,0],[3,1,1,1],0,0,0,0,0,[5,2,1,0],0,0,0,[5,3,2,0],[0,2,1,0],0,[3,6,1,0],0,[3,1,1,1],0,[3,2,1,0],0,0,[3,3,2,0],0,[2,1,1,1],0,0,[3,4,1,0],0,0,[1,3,2,0],0,0,0,[3,5,1,1],[2,1,2,0],0,[5,2,1,0],0,0,[3,4,1,0],[1,6,1,0],0,[3,2,2,0],0,[1,2,2,0],0,[3,3,1,1],0,0,[2,6,1,0],0,0,[3,1,1,1],[2,1,1,0],0,0,[3,2,1,0],0,0,[4,3,2,0],0,0,0,[2,1,2,0],[3,2,1,0],0,0,[3,2,2,1],0,0,[3,4,2,0],[2,0,1,1],0,0,0,0,0,[1,2,2,0],[1,6,1,0],0,0,[1,3,1,1],0,[1,3,2,0],0,0,[3,2,1,0],0,0,0,[3,4,1,0],[3,0,2,0],0,0,[3,1,1,0],0,[5,2,1,0],[3,2,2,1],0,0,0,[2,0,1,0],[3,1,1,1],[2,3,2,0],0,0,0,0,0,0,0,[5,2,1,0],0,0,0,[3,2,1,1],0,0,[4,3,1,0],[4,3,2,0],0,0,0,[2,1,1,0],[2,0,1,0],[3,5,1,0],0,0,[3,1,1,1],0,[3,4,1,0],[2,0,1,0],0,0,[3,4,1,1],0,[2,2,2,0],[1,2,2,0],0,0,0,[4,3,2,0],0,0,0,[3,1,1,0],0,0,[3,6,1,0],0,[3,2,1,1],[3,2,2,0],0,0,[2,3,2,0],[3,5,0,0],0,0,[2,1,1,0],0,[3,4,1,1],0,[3,1,1,0],0,[1,2,2,0],0,[5,2,1,0],0,0,[3,3,2,1],0,0,0,0,0,0,0,[3,2,1,1],0,0,0,[3,2,1,1],0,0,[3,2,2,0],[3,5,2,0],0,0,[4,3,1,0],0,0,[2,0,1,0],[5,2,1,0],0,[3,4,1,1],0,0,[1,2,2,0],[4,6,1,0],[5,2,1,0],0];
 /* КОНЕЦ УРОВНЕЙ */
 
 /* СОДЕРЖИМОЕ */
@@ -2804,7 +2914,7 @@ function log(kind, name, info){
 }
 // Удалённый конфиг Launcher (замечание бота Proto-vibe 19.10): в приложении значения читает pfSdk.config.get(ключ, текущее),
 // вне приложения (pfSdk нет) остаются текущие. Списки и объекты приходят строкой JSON. Ключи в Launcher заводит бот.
-const RC = { skip_levels: [] };   // номера уровней (с 1), которые линейка пропускает
+const RC = { skip_levels: [], assist: 0 };   // skip_levels — номера уровней levels.json (с 1), которые линейка пропускает; assist — assist_after_fails
 function readSdkConfig(){
   const sdk = window.pfSdk; if (!sdk || !sdk.config || typeof sdk.config.get !== 'function') return;
   const val = v => { if (typeof v === 'string'){ try { return JSON.parse(v); } catch (e) { return v; } } return v; };
@@ -2825,6 +2935,14 @@ function readSdkConfig(){
     CFG.BUF_SLOTS = int(pfSdk.config.get("tray_slots", 4), CFG.BUF_SLOTS, 4, 5);              // лоток: только легче (интерфейс — до 6 гнёзд с рекламным)
     CFG.CAT_OPEN = int(pfSdk.config.get("cat_slots_open", 2), CFG.CAT_OPEN, 2, CFG.CAT_SLOTS); // открытых слотов категорий с начала уровня
     CFG.MAGNET_PULL = int(pfSdk.config.get("magnet_pull", 3), CFG.MAGNET_PULL, 1, 6);
+    // версия 11 (PRT-26, 29.11): облегчение по полосе (только легче), помощь после проигрышей подряд, сундук, порядок уровней
+    CFG.TRAY_BY_BAND = parseBandMap(pfSdk.config.get("tray_slots_by_band", {}), 4, 5);
+    CFG.CAT_OPEN_BY_BAND = parseBandMap(pfSdk.config.get("cat_open_by_band", {}), 2, CFG.CAT_SLOTS);
+    RC.assist = int(pfSdk.config.get("assist_after_fails", 0), 0, 0, 100);
+    CFG.CHEST_COINS = int(pfSdk.config.get("chest_coins", 10), CFG.CHEST_COINS, 0, 10000);
+    CFG.CHEST_GOLD_COINS = int(pfSdk.config.get("chest_gold_coins", 25), CFG.CHEST_GOLD_COINS, 0, 10000);
+    CFG.CHEST_FROM = int(pfSdk.config.get("chest_from_level", 8), CFG.CHEST_FROM, 1, 100000);
+    applyLevelOrder(pfSdk.config.get("level_order", []));
     UI_CFG.FREE_REVIVE = val(pfSdk.config.get("free_revive", true)) !== false;
     UI_CFG.INTER_FROM = int(pfSdk.config.get("inter_start_level", 15), UI_CFG.INTER_FROM, 1, 100000);   // первая межуровневая — после победы на нём
     UI_CFG.INTER_ON_RETRY = val(pfSdk.config.get("inter_on_retry", true)) !== false;
@@ -2839,28 +2957,49 @@ function readSdkConfig(){
     if (band && typeof band === 'object') for (const k of Object.keys(band)) UI_CFG.COINS_BAND[k] = num(band[k], UI_CFG.COINS_BAND[k] || 0);
     CFG.ENDLESS_FROM = int(pfSdk.config.get("loop_from_level", 13), CFG.ENDLESS_FROM + 1, 1, LEVELS.length) - 1;   // после последнего — по кругу с этого уровня
     applyLevelOverrides(val(pfSdk.config.get("level_overrides", {})));
-    log('event', 'remote', 'skip=' + RC.skip_levels.join(',') + ' coins=' + UI_CFG.COINS_WIN + ' price=' + UI_CFG.SHOP_PRICE.hint + '/' + UI_CFG.SHOP_PRICE.magnet + ' start=' + CFG.BOOSTERS_START + ' ad=' + CFG.BOOSTER_AD_GIVES + ' inter=' + UI_CFG.INTER_FROM + (UI_CFG.INTER_ON_RETRY ? '+retry' : ''));
+    log('event', 'remote', 'skip=' + RC.skip_levels.join(',') + ' trayBand=' + JSON.stringify(CFG.TRAY_BY_BAND) + ' catBand=' + JSON.stringify(CFG.CAT_OPEN_BY_BAND) + ' assist=' + RC.assist
+      + ' chest=' + CFG.CHEST_COINS + '/' + CFG.CHEST_GOLD_COINS + '@' + CFG.CHEST_FROM + ' order=' + (LEVEL_SRC ? 'on' : 'off') + ' coins=' + UI_CFG.COINS_WIN + ' price=' + UI_CFG.SHOP_PRICE.hint + '/' + UI_CFG.SHOP_PRICE.magnet + ' start=' + CFG.BOOSTERS_START + ' ad=' + CFG.BOOSTER_AD_GIVES + ' inter=' + UI_CFG.INTER_FROM + (UI_CFG.INTER_ON_RETRY ? '+retry' : ''));
   } catch (e) { log('event', 'remote', 'sdk-error'); }
 }
-// level_overrides: { "12": { "K": 5, "ice": 0 } } — правка уровня линейки без сборки. Поля: K (2–9 категорий), bury (0–1),
-// ice / mystery / chains (0–6), shape (ключ из SHAPES), seed. Не собралась раскладка — правка этого уровня отменяется.
+// level_order (версия 11): [номера уровней levels.json по позициям] — parseLevelOrder (ЛОГИКА UI) и setLevelOrder (ПРАВИЛА). Нужна таблица
+// категорий (Word v3): без неё (Picto) содержимое уровня зависит от цепочки предыдущих — порядок не применяется. Ошибка — ключ целиком в журнал.
+function applyLevelOrder(v){
+  const r = parseLevelOrder(v, LEVELS.length);
+  if (r.err){ log('event', 'remote.order', 'rejected: ' + r.err); return; }
+  if (!r.order) return;
+  if (!catsTable()){ log('event', 'remote.order', 'rejected: no LEVEL_CATS'); return; }
+  setLevelOrder(r.order);
+  const moved = r.order.map((o, p) => o !== p ? (p + 1) + '=' + (o + 1) : null).filter(Boolean);
+  log('event', 'remote.order', 'moved ' + moved.length + ': ' + moved.slice(0, 20).join(' ') + (moved.length > 20 ? ' …' : '') + ' intro=' + LEVELS.map((sp, p) => sp.intro ? (p + 1) + ':' + sp.intro : null).filter(Boolean).join(','));
+}
+// Позиция уровня с номером n из levels.json (с порядком level_order — где он стоит), −1 — нет.
+function posOfLevel(n){ return LEVELS.findIndex((sp, p) => (sp.n || p + 1) === n); }
+// level_overrides: { "12": { "K": 5, "ice": 0 } } — правка уровня (номер в levels.json) без сборки. Поля раскладки: K (2–9 категорий),
+// bury (0–1), ice / mystery / chains (0–6), shape (ключ из SHAPES), seed — только у уровней линейки v2 (Picto): у глубоких уровней v3
+// раскладка подобрана под коридор, новый сид или фигура дали бы уровень без подбора — такие поля отклоняются (в журнал). Облегчение
+// одного уровня (версия 11), у любых: tray (лоток 4–5), cat_open (открытых слотов категорий 2–4). Не собралась раскладка — правка отменяется.
 function applyLevelOverrides(o){
   if (!o || typeof o !== 'object') return;
-  const LIM = { K: [2, 9], bury: [0, 1], ice: [0, 6], mystery: [0, 6], chains: [0, 6], seed: [0, 1e9] };
+  const LIM = { K: [2, 9], bury: [0, 1], ice: [0, 6], mystery: [0, 6], chains: [0, 6], seed: [0, 1e9] }, EASE = { tray: [4, 5], cat_open: [2, CFG.CAT_SLOTS] };
   for (const key of Object.keys(o)){
-    const li = parseInt(key, 10) - 1, ov = o[key]; if (!(li >= 0 && li < LEVELS.length) || !ov || typeof ov !== 'object') continue;
-    const was = Object.assign({}, LEVELS[li]), next = {};
-    for (const f of Object.keys(LIM)) if (ov[f] !== undefined){ const n = Number(ov[f]); if (isFinite(n) && n >= LIM[f][0] && n <= LIM[f][1]) next[f] = f === 'bury' ? n : Math.round(n); }
-    if (typeof ov.shape === 'string' && SHAPES[ov.shape]) next.shape = ov.shape;
+    const li = posOfLevel(parseInt(key, 10)), ov = o[key]; if (!(li >= 0 && li < LEVELS.length) || !ov || typeof ov !== 'object') continue;
+    const was = Object.assign({}, LEVELS[li]), next = {}, deep = !!LEVELS[li].deep;
+    const bad = deep ? Object.keys(LIM).concat('shape').filter(f => ov[f] !== undefined) : [];
+    if (bad.length) log('event', 'remote.level', key + ' rejected deep: ' + bad.join(','));
+    for (const f of Object.keys(EASE)) if (ov[f] !== undefined){ const n = Number(ov[f]); if (Number.isInteger(n) && n >= EASE[f][0] && n <= EASE[f][1]) next[f] = n; else log('event', 'remote.level', key + ' rejected ' + f + '=' + JSON.stringify(ov[f])); }
+    if (!deep) for (const f of Object.keys(LIM)) if (ov[f] !== undefined){ const n = Number(ov[f]); if (isFinite(n) && n >= LIM[f][0] && n <= LIM[f][1]) next[f] = f === 'bury' ? n : Math.round(n); }
+    if (!deep && typeof ov.shape === 'string' && SHAPES[ov.shape]) next.shape = ov.shape;
+    if (!Object.keys(next).length) continue;
     Object.assign(LEVELS[li], next); LEVEL_CACHE.delete(li);
-    try { buildLevel(li); log('event', 'remote.level', (li + 1) + ' ' + JSON.stringify(next)); }
-    catch (e){ LEVELS[li] = was; LEVEL_CACHE.delete(li); log('event', 'remote.level', (li + 1) + ' rejected: ' + (e && e.message)); }
+    try { buildLevel(li); log('event', 'remote.level', key + (li + 1 !== +key ? '@' + (li + 1) : '') + ' ' + JSON.stringify(next)); }
+    catch (e){ LEVELS[li] = was; LEVEL_CACHE.delete(li); log('event', 'remote.level', key + ' rejected: ' + (e && e.message)); }
   }
 }
 readSdkConfig();
 UI_CFG.HINT_FROM = boostFromFree(UI_CFG.HINT_FROM, LEVELS); UI_CFG.MAGNET_FROM = boostFromFree(UI_CFG.MAGNET_FROM, LEVELS);   // не на уровне-знакомстве с механикой
-// Следующий играемый уровень (индекс с 0): пропускает номера из RC.skip_levels; за концом линейки — бесконечный хвост, его не пропускаем.
-function nextPlayable(li){ while (li < LEVELS.length && RC.skip_levels.includes(li + 1)) li++; return li; }
+// Следующий играемый уровень (позиция с 0): пропускает уровни с номерами (levels.json) из RC.skip_levels — и при порядке level_order;
+// за концом линейки — бесконечный хвост, его не пропускаем.
+function nextPlayable(li){ while (li < LEVELS.length && RC.skip_levels.includes(LEVELS[li].n || li + 1)) li++; return li; }
 
 const SAVE_KEY = NAME + '.v2';
 function loadSave(){ try { return JSON.parse(localStorage.getItem(SAVE_KEY)) || {}; } catch (e) { return {}; } }
@@ -2998,6 +3137,7 @@ const Sfx = {
     if (name === 'combo'){ this.tone(1047, 0.12, 'sine', 0.1); this.tone(1568, 0.2, 'sine', 0.1, 0.07); this.hiss(0.18, 7000, 0.025, 0.05); }
     // монетка (задача 19): прилёт в счётчик шапки и покупка — «дзинь» B5 → E6; arg — номер монетки, каждая чуть выше
     if (name === 'coin'){ const k = 1 + 0.04 * (arg || 0); this.tone(988 * k, 0.07, 'triangle', 0.1); this.tone(1319 * k, 0.2, 'triangle', 0.1, 0.06); }
+    if (name === 'chest'){ const g = arg ? 1.12 : 1; [784, 988, 1175, 1568].forEach((f, k) => this.tone(f * g, 0.16, 'triangle', 0.1, k * 0.055)); this.hiss(0.12, 3200, 0.05, 0); }   // сундук (версия 11): арпеджио, золотой — выше
     if (name === 'iceTap'){ this.tone(2300, 0.06, 'sine', 0.07); this.tone(3400, 0.05, 'sine', 0.04, 0.025); }
     if (name === 'intro'){ for (let k = 0; k < 5; k++) this.tone(380 + k * 60, 0.05, 'triangle', 0.06, 0.12 + k * 0.07); }
   },
@@ -3160,6 +3300,19 @@ function drawCrate(c){
   c.fillStyle = '#6e6a63';
   [[22, 22], [S - 22, 22], [22, S - 22], [S - 22, S - 22]].forEach(([x, y]) => { c.beginPath(); c.arc(x + 2, y + 2, 4, 0, Math.PI * 2); c.fill(); });
 }
+// drawChest (версия 11): сундук с монетами — грань 256×256: золотистое дерево, тёмные железные полосы, замок-монета посередине.
+// gold — золотой сундук (ядро фигуры): ярче, с самоцветом.
+function drawChest(c, gold){
+  const S = 256, g = c.createLinearGradient(0, 0, 0, S);
+  g.addColorStop(0, gold ? '#ffe27a' : '#d99a3c'); g.addColorStop(1, gold ? '#e0a51c' : '#a8662f');
+  c.fillStyle = g; c.fillRect(0, 0, S, S);
+  c.strokeStyle = gold ? '#9b5f00' : '#5b3013'; c.lineWidth = 22; c.strokeRect(11, 11, S - 22, S - 22);
+  c.fillStyle = gold ? '#b87800' : '#4a2a12'; c.fillRect(0, 96, S, 26);                      // обод крышки
+  c.fillStyle = gold ? '#fff1b0' : '#ffd23f'; c.beginPath(); c.arc(S / 2, 112, 30, 0, Math.PI * 2); c.fill();   // замок-монета
+  c.fillStyle = gold ? '#c0392b' : '#a8662f'; c.beginPath(); c.arc(S / 2, 112, 13, 0, Math.PI * 2); c.fill();
+  c.fillStyle = 'rgba(255,255,255,.35)'; c.fillRect(30, 30, S - 60, 10);
+}
+function drawChestGold(c){ drawChest(c, true); }
 // drawFrost: оболочка льда на золотой категории 256×256 — голубая дымка в середине, белый иней по краю с кристалликами.
 function drawFrost(c){
   const S = 256, r = mulberry32(77);
@@ -3233,6 +3386,11 @@ function initGL(){
   V.matLose = new THREE.MeshStandardMaterial({ color: 0xffc9bd, emissive: 0xff2d18, emissiveIntensity: 0.7, roughness: 0.5 });   // виновник проигрыша вспыхивает
   V.matCrate = new THREE.MeshStandardMaterial({ map: canvasTex(drawCrate), roughness: 0.8 });
   V.matDebris = new THREE.MeshStandardMaterial({ color: 0x9a5a28, roughness: 0.9 });
+  // сундук (версия 11): закрытый — как ящик, с лёгким тёплым свечением (виден в желобках ядра); открытый — пульсирует золотом (updateScene)
+  V.matChest = new THREE.MeshStandardMaterial({ map: canvasTex(drawChest), roughness: 0.45, metalness: 0.15, emissive: 0x6b3a00, emissiveIntensity: 0.35 });
+  V.matChestG = new THREE.MeshStandardMaterial({ map: canvasTex(drawChestGold), roughness: 0.35, metalness: 0.3, emissive: 0x8a5a00, emissiveIntensity: 0.5 });
+  V.matChestLit = V.matChest.clone(); V.matChestLit.emissive.setHex(0xffb020);
+  V.matChestGLit = V.matChestG.clone(); V.matChestGLit.emissive.setHex(0xffd23f);
   // лёд: оболочка чуть больше кубика, полупрозрачная, без записи глубины (наклейка под ней видна); осколки — голубые
   V.geoIce = roundedBox(CFG.CUBE - CFG.GAP + 0.06, CFG.RADIUS + 0.03, 3);
   V.matIce = new THREE.MeshStandardMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.55, roughness: 0.15, metalness: 0.1, depthWrite: false });
@@ -3328,11 +3486,11 @@ function buildScene(L){
     V.meshes[t.id] = { g, body, tex, mat, ice, faces, myst, home: g.position.clone(), born: 0, gone: 0 };   // born — entryBorn
   });
   L.crates.forEach(c => {
-    const g = new THREE.Mesh(V.geoCrate, V.matCrate);
+    const g = new THREE.Mesh(V.geoCrate, c.chest ? (c.chest === 2 ? V.matChestG : V.matChest) : V.matCrate);
     g.position.set(c.x - cx, c.y - cy, c.z - cz); g.userData.crate = c.id; g.scale.setScalar(0.001);
     R = Math.max(R, g.position.length());
     V.root.add(g); V.pick.push(g);
-    V.crateMeshes[c.id] = { g, home: g.position.clone(), born: 0, gone: 0 };
+    V.crateMeshes[c.id] = { g, home: g.position.clone(), born: 0, gone: 0, chest: c.chest || 0, lit: 0 };
   });
   V.R = R + 0.75;
   V.yaw = V.yaw0 = sv.yaw; V.pitch = V.pitch0 = sv.pitch; V.spin = null; V.zoom = 1;   // плоская фигура (якорь, сердце) — почти анфас (startView)
@@ -3739,6 +3897,55 @@ function breakCrate(id){
   }
   Sfx.play('crate'); haptic('crate'); log('fx.start', 'crate', 'id=' + id);
 }
+// ——— Сундук (версия 11): открылся (снят сосед) — пульсирует золотом, первый раз — тост; тап — монеты в счётчик шапки ———
+function crateScreen(id){
+  const c = V.crateMeshes[id], fr = $('frame').getBoundingClientRect(), gr = $('game').getBoundingClientRect();
+  if (!c || !V.ok) return { x: gr.left - fr.left + gr.width / 2, y: gr.top - fr.top + gr.height / 2 };
+  V.root.updateMatrixWorld(true);
+  const q = new THREE.Vector3().setFromMatrixPosition(c.g.matrixWorld).project(V.cam);
+  return { x: gr.left - fr.left + (q.x + 1) / 2 * gr.width, y: gr.top - fr.top + (1 - q.y) / 2 * gr.height };
+}
+function chestUnlock(id){
+  const c = V.crateMeshes[id]; if (!c || c.gone || c.lit) return;
+  c.lit = now(); c.g.material = c.chest === 2 ? V.matChestGLit : V.matChestLit;
+  log('fx.start', 'chestOpen', 'id=' + id + (c.chest === 2 ? ' gold' : ''));
+  onceToast('chest', 'Tap the chest for coins!');                               // первая встреча — короткая подсказка, без карточки «New»
+}
+function chestTap(id){
+  if (!G.s || G.screen !== 'game' || G.ending || G.s.lost || G.paused) return;
+  const c = V.crateMeshes[id];
+  if (!chestOpen(G.s, id)){ c.wig = now() + 300; Sfx.play('deny'); toast('Clear a cube next to the chest'); log('input', 'chest.tap', 'id=' + id + ' locked'); return; }
+  const steps = []; G.s = openChest(G.s, id, steps); G.lastInput = now();
+  log('input', 'chest.tap', 'id=' + id);
+  hapticGesture('crate'); pushSteps(steps); hudProgress();
+}
+function chestPop(st){
+  const c = V.crateMeshes[st.crate]; if (!c || c.gone) return;
+  c.gone = now(); c.lit = 0;
+  const p = crateScreen(st.crate), fx = chestFx(st.coins, st.gold), from = G.save.coins || 0;
+  if (!G.demo){ G.save.coins = from + st.coins; save(); }
+  if (!gpuSafe() && !REDUCED) burst(p.x, p.y, fx.sparks, st.gold ? ['#ffd23f', '#fff3c4', '#ff9f1c', '#ffffff'] : ['#ffd23f', '#ffb020', '#fff3c4']);
+  Sfx.play('chest', st.gold ? 1 : 0); haptic('crate');
+  log('event', 'chest', 'coins=' + st.coins + (st.gold ? ' gold' : '') + ' level=' + (G.s.li + 1) + ' total=' + (from + st.coins));
+  if (G.demo) return;
+  const dst = $('coins'), cn = dst.querySelector('.cn'), tok = G.coinTok;
+  if (REDUCED || !cn){ hudCoins(from + st.coins); badgePop(dst); return; }
+  const fr = $('frame').getBoundingClientRect(), b = cn.getBoundingClientRect(), x1 = b.left - fr.left + b.width / 2, y1 = b.top - fr.top + b.height / 2, U = UI_CFG;
+  for (let k = 0; k < fx.n; k++){
+    const el = document.createElement('i'), d = 120 + k * U.COIN_FLY_STAGGER_MS, dx = ((k * 7) % 5 - 2) * 9, dy = ((k * 3) % 4 - 1.5) * 8;
+    el.className = 'cn coin-fly'; $('frame').appendChild(el);
+    el.style.transform = 'translate(' + (p.x + dx) + 'px,' + (p.y + dy) + 'px) translate(-50%,-50%) scale(.6)';
+    void el.offsetWidth;
+    el.style.transition = 'transform ' + U.COIN_FLY_MS + 'ms cubic-bezier(.45,-0.25,.6,1) ' + d + 'ms';
+    el.style.transform = 'translate(' + x1 + 'px,' + y1 + 'px) translate(-50%,-50%) scale(.8)';
+    setTimeout(() => { el.remove(); if (tok !== G.coinTok) return; hudCoins(from + Math.round(st.coins * (k + 1) / fx.n)); badgePop(dst); Sfx.play('coin', k);
+      if (k === fx.n - 1) log('fx.end', 'chestCoins', 'total=' + (from + st.coins)); }, d + U.COIN_FLY_MS);
+  }
+  log('fx.start', 'chestCoins', '+' + st.coins + ' n=' + fx.n);
+}
+// Остались только сундуки (все кубики сняты, лоток пуст) — открываются сами: иначе уровень «висит» на последнем сундуке.
+function chestsOnlyLeft(s){ return s.L.chestN && !s.lost && !s.buffer.length && !s.alive.some(a => a) && chestIds(s).some(c => s.crate[c] === 2); }
+function chestIds(s){ return s.L.crates.filter(c => c.chest).map(c => c.id); }
 // Лёд тает (F3.9): с момента at (через MECH_LAG_MS после «лопания» соседа) — белая вспышка-трещина оболочки THAW_FLASH_MS,
 // потом оболочка раздувается 1 → THAW_GROW и гаснет к CFG.THAW_MS (thawFx; свой клон материала). Голубые осколки (THAW_SHARDS,
 // крупнее ×THAW_SHARD_SCALE) разлетаются как у ящика после вспышки. Время абсолютное: осколки ждут своего t, звук — в WebAudio
@@ -3899,7 +4106,10 @@ function updateScene(){
   V.chainFx = V.chainFx.filter(f => { if (t < f.end) return true; log('fx.end', 'chain', 'a=' + f.a + ' b=' + f.b); return false; });
   V.crateMeshes.forEach(c => {
     if (!c || !c.g.visible) return;
+    if (c.gone && c.chest){ const k = (t - c.gone) / (chestFx(0, c.chest === 2).pop / G.timeScale); if (k >= 1){ c.g.visible = false; return; }   // сундук: подскок и исчезновение
+      c.g.position.copy(c.home).addScaledVector(V.upAx, 0.35 * Math.sin(Math.PI * Math.min(1, k * 1.4))); c.g.scale.setScalar(k < 0.45 ? 1 + 0.5 * k : 1.22 * (1 - (k - 0.45) / 0.55)); return; }
     if (c.gone){ const k = (t - c.gone) / 160; if (k >= 1){ c.g.visible = false; return; } c.g.scale.setScalar(1 - k); return; }
+    if (c.lit){ const w = 0.5 + 0.5 * Math.sin((t - c.lit) / 170); c.g.material.emissiveIntensity = (c.chest === 2 ? 0.12 : 0.18) + 0.32 * w; }   // открытый сундук пульсирует (не заливая обод и замок)
     const b = (t - c.born) / (CFG.DROP_MS / G.timeScale);
     c.g.position.copy(c.home); if (b > 0 && b < 1) c.g.position.addScaledVector(V.upAx, CFG.DROP_H * Math.pow(1 - b, 3));
     c.g.scale.setScalar(b <= 0 ? 0.001 : b >= 1 ? (c.wig && t < c.wig ? 1 + 0.05 * Math.sin(t / 25) : 1) : 0.55 + 0.45 * Math.min(1, b * 1.6));
@@ -4002,7 +4212,7 @@ function renderPanels(sn){
   }).join('');
   G.streakDrawn = G.streak;
   let h = '';
-  for (let j = 0; j < CFG.BUF_SLOTS + CFG.BUF_BONUS; j++){
+  for (let j = 0, J = G.s ? trayMax(G.s) : CFG.BUF_SLOTS + CFG.BUF_BONUS; j < J; j++){   // гнёзд — лоток уровня + рекламное (облегчение до 5 + 1)
     if (j >= sn.bufCap){ h += '<div class="slot locked" data-lock-buf="1">' + LOCK_SVG + '<span class="adtag">▶ AD</span></div>'; continue; }
     const id = sn.buffer[j];
     if (id === undefined){ h += '<div class="slot" data-buf="' + j + '"><i class="ghost-tile"></i></div>'; continue; }   // пустое — бледный контур плитки (U5)
@@ -4072,6 +4282,8 @@ function pushSteps(steps, stagger, opt){
   for (const st of steps){
     if (st.k === 'chain'){ breakChain(st.a, st.b); chainB = st.b; continue; }
     if (st.k === 'crate'){ breakCrate(st.crate); continue; }
+    if (st.k === 'chestOpen'){ chestUnlock(st.crate); continue; }
+    if (st.k === 'chest'){ chestPop(st); continue; }
     if (st.k === 'thaw' || st.k === 'reveal'){ pend.push(st); continue; }
     const e = { st, phase: 'new', delay: 0, slow: st === last ? UI_CFG.WIN_LAST_FLY : 0, noStreak: !!opt.noStreak };
     if ((st.k === 'place' || st.k === 'collect' || st.k === 'buffer') && V.meshes[st.tile]){
@@ -4301,8 +4513,10 @@ function tickPipe(){
     finishEntry(e); G.pipe.shift();
   }
   if (!G.pipe.length && G.s && G.screen === 'game'){
-    if (G.s.lost && !G.loseShown){ G.loseShown = true; goto('lose'); Sfx.play('lose'); log('event', 'level.lose', 'moves=' + G.s.moves); }   // пауза проигрыша — шаг 'lose' очереди
+    if (G.s.lost && !G.loseShown){ G.loseShown = true; goto('lose'); Sfx.play('lose'); log('event', 'level.lose', 'moves=' + G.s.moves); noteFail(); }   // пауза проигрыша — шаг 'lose' очереди
     if (isWin(G.s) && !G.ending){ startWin(); }
+    else if (chestsOnlyLeft(G.s) && !G.chestAuto){ G.chestAuto = 1; const s0 = G.s;
+      sceneLater(380, () => { if (G.s !== s0) return; const st = []; G.s = takeChests(G.s, st); log('event', 'chest.auto', st.length); pushSteps(st); G.chestAuto = 0; }); }
   }
 }
 
@@ -4899,9 +5113,18 @@ function gameIn(){
 }
 // quiet — собрать уровень за меню, не открывая игровой экран; demo — режим без сохранения: прогресс и флаги seen в сейв не пишутся (showShape)
 // built — готовый уровень вместо buildLevel(li) (дебаг: showShape); запоминается в G.built, чтобы Retry и «r» пересобрали его же.
+// Проигрыш попытки (один раз за попытку: ревайв продолжает ту же) — счёт подряд на уровне для assist_after_fails.
+function noteFail(){
+  if (G.failNoted || G.demo || G.daily || G.built || !G.s) return;
+  G.failNoted = true; const li = G.s.li, fr = G.save.failRun;
+  G.save.failRun = { li, n: fr && fr.li === li ? fr.n + 1 : 1 }; save();
+}
 function startLevel(li, quiet, demo, built){
   G.built = built || null; G.daily = (built && built.spec.daily) || null;   // уровень дня (задача 22) — готовый уровень с датой
-  G.s = built ? newState(built) : createState(li); G.demo = !!demo; G.pipe = []; $('chips').innerHTML = ''; G.ending = 0; G.loseShown = false; FX.parts = [];
+  G.s = built ? newState(built) : createState(li); G.demo = !!demo; G.chestAuto = 0; G.failNoted = false;
+  // помощь после проигрышей подряд (assist_after_fails, версия 11): следующая попытка — с +1 местом лотка
+  const fr = G.save.failRun, ax = !built && !demo ? assistExtra(fr && fr.li === li ? fr.n : 0, RC.assist) : 0;
+  if (ax){ G.s = newState(G.s.L, ax); log('event', 'assist', 'level=' + (li + 1) + ' fails=' + fr.n + ' tray=' + G.s.bufCap); } G.pipe = []; $('chips').innerHTML = ''; G.ending = 0; G.loseShown = false; FX.parts = [];
   G.loseBeat = null; G.reviveShow = 0; G.gift = null; $('bufp').classList.remove('bust');
   G.winFx = null; G.winCard = null; $('fx2d').classList.remove('win');
   G.streak = 0; G.streakSlot = -1; G.streakDrawn = 0; G.chimeK = 0; G.comboAt = -1;   // чистая серия и ступень звона — с нуля на каждом уровне
@@ -4920,7 +5143,9 @@ function startLevel(li, quiet, demo, built){
   G.alarm = null; G.alarmSeen = {}; G.doneN = 0; G.collected = []; G.ribbons = []; G.ribbonNext = 0; G.lastInput = now();
   G.tutor = li === 0 && !built ? 1 : 0; G.tutorStage = null; G.tutorCollected = false; G.tutorWait = false;
   hudBoosters();
-  log('event', 'level.start', 'level=' + (li + 1) + ' tiles=' + G.s.L.tiles.length + ' cats=' + G.s.L.K + ' crates=' + G.s.L.crates.length + ' ice=' + G.s.L.tiles.filter(t => t.ice).length + ' mystery=' + G.s.L.tiles.filter(t => t.mystery).length + ' chains=' + G.s.L.tiles.filter(t => t.chain > t.id).length + (G.demo ? ' demo' : '') + (G.free ? ' free' : '') + (G.daily ? ' daily=' + G.daily : ''));
+  log('event', 'level.start', 'level=' + (li + 1) + ' tiles=' + G.s.L.tiles.length + ' cats=' + G.s.L.K + ' crates=' + G.s.L.crates.length + ' ice=' + G.s.L.tiles.filter(t => t.ice).length + ' mystery=' + G.s.L.tiles.filter(t => t.mystery).length + ' chains=' + G.s.L.tiles.filter(t => t.chain > t.id).length + (G.demo ? ' demo' : '') + (G.free ? ' free' : '') + (G.daily ? ' daily=' + G.daily : '')
+    + (G.s.L.chestN ? ' chest=' + (G.s.L.crates.find(c => c.chest).chest === 2 ? 'gold' : '1') : '') + (LEVEL_SRC && !built ? ' src=' + G.s.L.spec.n : '')
+    + ' tray=' + G.s.bufCap + ' catOpen=' + G.s.slotOpen.filter(Boolean).length);
   if (!quiet) enterGame();
 }
 // Подсказки обучения — только когда игровой экран виден (за меню они не показываются).
@@ -5369,6 +5594,7 @@ function startWin(){
   log('event', 'level.win', 'level=' + (G.s.li + 1) + ' moves=' + G.s.moves + ' card=' + Math.round((G.ending - now()) * G.timeScale) + 'ms');
   if (!G.demo && !G.free && !G.daily){
     const before = G.save.maxLevel;
+    G.save.failRun = null;                                                     // победа — счёт проигрышей подряд (assist) с нуля
     G.save.level = nextPlayable(G.s.li + 1); G.save.maxLevel = Math.max(G.save.maxLevel, G.save.level);   // пропуск уровней из RC.skip_levels
     if (dailyUnlockNews(G.save, before, G.save.maxLevel)){ G.save.dailyNews = 1; G.dailyNews = true; }   // тост на листе победы (ревью 23)
     save();
@@ -5618,6 +5844,7 @@ function onUp(e){
   }
   G.clothTap = null;
   if (hit.tile !== undefined){ if (hit.ice) iceTap(hit.tile); else tapTile(hit.tile); }
+  else if (V.crateMeshes[hit.crate].chest) chestTap(hit.crate);
   else { const c = V.crateMeshes[hit.crate]; c.wig = now() + 300; Sfx.play('deny'); toast('Clear a cube next to the crate'); log('input', 'crate.tap', 'id=' + hit.crate); }
 }
 cv.addEventListener('pointerup', onUp); cv.addEventListener('pointercancel', onUp);
