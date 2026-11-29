@@ -589,6 +589,29 @@ footer{display:flex;gap:14px;justify-content:center;padding:6px 16px calc(14px +
 @media (prefers-reduced-motion: reduce){ .bt-logo .logo span{animation:none} .bt-bar i{transition:none} #boot{transition:none} }
 /* слабая видеокарта (pfSdk.gpu.safe): мягкое свечение последней карточки выключено */
 .gpu-safe #cats .slot.card .glow{display:none}
+/* лаборатория геймплея (PRT-26, 29.11): скрытая тема — «???» в билетике (сиреневая кромка и счётчик слов до имени), открытие — подскок с
+   золотой вспышкой; заставка «Part 2» босса; список пробных уровней вместо PLAY. Анимации стартуют с видимого состояния (§9). */
+#cats .slot.card.hidden-theme,#bufp .slot.card.hidden-theme{box-shadow:inset 0 0 0 2px #6c6ad6,0 3px 0 var(--gold-edge)}
+#cats .slot .qn{position:absolute;top:-8px;left:-6px;z-index:2;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#5652c8;color:#fff;
+  font:700 12px/18px var(--font);text-align:center;box-shadow:0 2px 0 rgba(0,0,0,.25);pointer-events:none}
+#cats .slot.hidden-theme .lbl,#bufp .slot.hidden-theme .lbl{color:#5652c8}
+#cats .slot.treveal{animation:treveal .7s cubic-bezier(.2,.8,.3,1)}
+@keyframes treveal{0%{transform:scale(1);filter:brightness(1)}30%{transform:scale(1.22) rotate(-3deg);filter:brightness(1.45)}100%{transform:scale(1);filter:brightness(1)}}
+.partbar{position:absolute;left:50%;top:42%;z-index:30;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:2px;
+  padding:14px 30px 12px;border-radius:20px;pointer-events:none;background:linear-gradient(180deg,var(--gold-hi),var(--gold));color:var(--gold-ink);
+  box-shadow:inset 0 0 0 2px var(--gold-edge),0 5px 0 var(--gold-edge),0 12px 30px rgba(0,0,0,.35);animation:partIn .45s cubic-bezier(.2,.8,.3,1.2)}
+.partbar b{font:700 34px/1 var(--font);letter-spacing:1px}
+.partbar span{font:600 15px/1.2 var(--font);opacity:.8}
+@keyframes partIn{0%{transform:translate(-50%,-50%) scale(.6)}100%{transform:translate(-50%,-50%) scale(1)}}
+.card-o.labmenu .labsub{margin:10px 0 10px;font-size:14px}
+.lablist{display:flex;flex-direction:column;gap:7px;max-height:min(56vh,430px);overflow-y:auto;padding:2px 2px 6px;text-align:left}
+.labrow{display:flex;align-items:center;gap:10px;width:100%;border:0;border-radius:14px;padding:8px 12px;cursor:pointer;background:#efe8da;box-shadow:0 4px 0 #d6ccb9;
+  font:600 14px/1.15 var(--font);color:var(--paper-ink)}
+.labrow b{flex:none;min-width:48px;font-weight:700;color:#0f6252}
+.labrow span{flex:1;text-align:left}
+.labrow i{flex:none;font-style:normal;font-weight:700;color:#0f6252}
+.labrow.done{background:#e3f1e6;box-shadow:0 4px 0 #bcd6c2}
+@media (prefers-reduced-motion: reduce){ #cats .slot.treveal,.partbar{animation:none} }
 /* КОНЕЦ ОБОЛОЧКИ-CSS */
 </style>
 </head>

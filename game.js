@@ -211,6 +211,14 @@ const SHAPE_NAMES = { duo: 'Dice', slab: 'Brick', stairs: 'Stairs', cube3: 'Cube
 // Как ящик, он «открывается», когда убран соседний кубик (crate 1 → 2), но не исчезает сам: его тапают (openChest) — монеты,
 // клетка свободна. В лоток не идёт, слотов не трогает; для победы его нужно снять. Боты берут его сразу (takeChests, без случайности),
 // поэтому замеры с сундуком те же, что с ящиком на его месте.
+// Лаборатория геймплея (PRT-26, 29.11; только пробные уровни LAB_LEVELS, линейка и Picto их не имеют):
+//   двусторонний кубик (spec.duo — сколько): на кубике два слова, грани делятся на две стороны по 3 (CFG.DUO_A / DUO_B). Второе слово —
+//   отдельный элемент L.tiles (id ≥ числа клеток, tile.host — клетка; у клетки tile.twin — он). Ход — элемент: сторона доступна, если
+//   открыта хотя бы одна её грань; взяли одно слово — кубик остаётся и целиком становится вторым (шаг flip), второе — кубик снят;
+//   скрытая тема (spec.hiddenTheme — сколько категорий): L.hiddenCats — их имена игрок видит «???», пока не собрано CFG.THEME_REVEAL слов
+//   (правил не меняет: бот знает категории);
+//   босс из двух фигур (spec.boss = { shape }): клетки второй фигуры (tile.part 1) недоступны, пока не снята первая (s.stage 0 → 1,
+//   шаг part); слоты категорий и лоток общие, категории продолжаются во второй фигуре.
 // Игра даёт блоками ниже: LEVELS (УРОВНИ) и pickContent / CONTENT_CFG (СОДЕРЖИМОЕ). Правила читают их
 // только внутри функций, поэтому блоки могут стоять ниже ПРАВИЛ.
 const CFG = {
@@ -284,6 +292,18 @@ const CFG = {
   CHAIN_STEP: 0.15,      // шаг звеньев цепи, м (цепь поперёк строки подписи — 0,8 шага, чтобы не залезть на слово)
   CHAIN_DROP: 0.26,      // цепь вдоль строки подписи опущена к нижнему краю грани, чтобы не закрывать слово, м
   CHAIN_OVAL: 1.3,       // звено вытянуто вдоль цепи (масштаб тора по оси цепи)
+  // Лаборатория геймплея (PRT-26, 29.11): двусторонний кубик и скрытая тема
+  // грани стороны A двустороннего кубика (индексы DIRS): верх, зад, право; B — низ, перед, лево (противоположные углы). Верх и перед —
+  // разных сторон: с обычного ракурса (спереди-сверху) у верхнего ряда видны оба цвета, у переднего слоя — перед (B), вторая сторона
+  // открывается поворотом. Проба 29.11 «верх, перед, лево / низ, зад, право» прятала B снизу и сзади — с ракурса был виден один цвет.
+  DUO_A: [2, 5, 0],
+  DUO_B: [3, 4, 1],
+  DUO_SEEN: [2, 0, 4, 1],// грани, которые обычно видно (без низа и зада): duoBoth требует открытой хотя бы одной такой грани каждой стороны
+  THEME_REVEAL: 2,       // скрытая тема: название категории открывается, когда в неё собрано столько слов (ключ hidden_reveal_after)
+  // Скрытая тема в линейке (версия 12, PRT-26, Андрей 29.11): таблица LEVEL_HIDDEN, выключатель и первая позиция (ключи hidden_theme,
+  // hidden_theme_from_level); false — игра ровно как версия 11
+  HIDDEN_THEME: true,
+  HIDDEN_FROM: 45,
 };
 
 function mulberry32(seed){
@@ -397,8 +417,25 @@ function buildLevel(li){
   // avoidFor тянет предыдущие уровни; недостающие строим по порядку снизу вверх — без глубокой рекурсии на дальних уровнях.
   // С таблицей категорий (catsTable) — только сам уровень.
   let from = li; if (!catsTable()) while (from > 0 && !LEVEL_CACHE.has(from - 1)) from--;
-  for (let j = from; j <= li; j++) LEVEL_CACHE.set(j, markChests(buildLevelFrom(levelSpec(j), j, avoidFor(j)), j));
+  for (let j = from; j <= li; j++) LEVEL_CACHE.set(j, markHidden(markChests(buildLevelFrom(levelSpec(j), j, avoidFor(j)), j), j));
   return LEVEL_CACHE.get(li);
+}
+// Скрытая тема в линейке (версия 12, PRT-26, Андрей 29.11: «пока скрытую тему только делаем и возможность её отключить»): таблица
+// LEVEL_HIDDEN (word-cube/levels.hidden.json, пишет cube-levels/hidden.mjs) — по номеру уровня в levels.json ключи категорий под «???»
+// или 0. Раскладка, категории и отпечаток уровня не меняются: отметка — только L.hiddenCats (номера категорий уровня, кроме первой), как
+// у spec.hiddenTheme лаборатории; боты её не видят. Выключатель CFG.HIDDEN_THEME, с позиции CFG.HIDDEN_FROM; хвост за концом линейки —
+// ключи шаблона (те же категории, если K шаблона не правили); уровень-знакомство с механикой (spec.intro — и после level_order) — без темы.
+// Без таблицы (Picto) — ничего. Кэш уровней сбрасывает оболочка, когда меняет ключи (readSdkConfig).
+function hiddenKeys(li){
+  if (!CFG.HIDDEN_THEME || li + 1 < CFG.HIDDEN_FROM || typeof LEVEL_HIDDEN === 'undefined' || !LEVEL_HIDDEN || LEVEL_HIDDEN.length !== LEVELS.length) return null;
+  if (li < LEVELS.length && LEVELS[li].intro) return null;
+  return LEVEL_HIDDEN[srcIdx(li < LEVELS.length ? li : tailBase(li))] || null;
+}
+function markHidden(L, li){
+  const keys = hiddenKeys(li); if (!keys) return L;
+  const ks = keys.map(k => L.catKeys.indexOf(k)).filter(k => k > 0).sort((a, b) => a - b);
+  if (ks.length) L.hiddenCats = ks;
+  return L;
 }
 // Сундук уровня li (позиция): запись таблицы LEVEL_CHESTS (Word, levels.chest.json — по номеру уровня в levels.json, пишет
 // chests.mjs) — [x, y, z, золотой 0/1] ящика фигуры или 0. С позиции CFG.CHEST_FROM; хвост за концом линейки — сундук шаблона
@@ -419,7 +456,7 @@ function chestCoins(c){ return c.chest === 2 ? CFG.CHEST_GOLD_COINS : CFG.CHEST_
 // avoid — ключи категорий, которые брать нельзя (нет — пусто). Уровень как в игре: buildLevelFrom(spec, li, avoidFor(li)).
 function buildLevelFrom(spec, li, avoid){
   if (li === undefined) li = spec.n - 1;
-  if (spec.deep) return buildDeepFrom(spec, li, avoid);
+  if (spec.deep) return spec.boss ? buildBossFrom(spec, li, avoid) : buildDeepFrom(spec, li, avoid);
   const shape = parseShape(spec.shape);
   const T = shape.tiles.length, K = spec.K, I = T - K;
   const base = Math.floor(I / K), rem = I % K;
@@ -465,7 +502,7 @@ function buildLevelFrom(spec, li, avoid){
 // Загадки (mystery) и цепи (chains) — на поверхности середины τ (35–70%), не во льду. tries — попыток (tune ставит 1: раскладка
 // ровно та, что подобрана; нет — CFG.GEN_TRIES, как в бесконечном хвосте).
 function buildDeepFrom(spec, li, avoid){
-  const shape = parseShape(spec.shape), T = shape.tiles.length, K = spec.K, I = T - K;
+  const shape = parseShape(spec.shape), T = shape.tiles.length, K = spec.K, D = spec.duo > 0 ? spec.duo : 0, I = T + D - K;   // D — двусторонних (лаборатория)
   const base = Math.floor(I / K), rem = I % K, tries = spec.tries || CFG.GEN_TRIES;
   const at = new Set(shape.tiles.map(p => pkey(p.x, p.y, p.z)));
   const hasNb = shape.tiles.map(p => DIRS.some(d => at.has(pkey(p.x + d[0], p.y + d[1], p.z + d[2]))));
@@ -482,25 +519,129 @@ function buildDeepFrom(spec, li, avoid){
     const seq = [];
     picked.keys.forEach((key, k) => { seq.push({ kind: 'cat', cat: k, label: picked.names[k], emoji: null, key });
       for (const it of picked.items[k]) seq.push({ kind: 'word', cat: k, label: it.label, emoji: it.emoji }); });
+    const duoB = D ? duoPull(seq, D, mulberry32((spec.seed ^ 0x0d0b1e) + attempt * 7919)) : null;   // вторые слова двусторонних — из очереди
     const tiles = new Array(T);
     order.forEach((c, r) => { tiles[c] = seq[r]; });
     const u = shape.tiles.map(() => rs());                     // случайность льда — по клетке, до перестановок
     for (const [a, b] of spec.swaps || []){ const x = tiles[a]; tiles[a] = tiles[b]; tiles[b] = x; }
     const rank = new Array(T); order.forEach((c, r) => { rank[c] = r; });
     shape.tiles.forEach((p, i) => { tiles[i] = Object.assign({}, tiles[i], { id: i, x: p.x, y: p.y, z: p.z, depth: depth[i], chain: -1 }); });
+    if (duoB) duoPlace(tiles, duoB, spec, hasNb, rank, T, mulberry32((spec.seed ^ 0x0d0b2e) + attempt * 7919), new Set([...shape.tiles, ...shape.crates].map(q => pkey(q.x, q.y, q.z))));   // двусторонние — до загадок, цепей и льда
     // загадки и цепи — до льда (одна механика на кубик: лёд их обходит)
     // середина τ: кубик откроется, когда его категории уже на подходе (поздний — висел бы «стоком» для случайного тапа с начала)
-    const late = (t) => t.kind !== 'cat' && t.depth === 0 && hasNb[t.id] && rank[t.id] >= T * 0.35 && rank[t.id] < T * 0.7;
+    const late = (t) => t.kind !== 'cat' && t.depth === 0 && hasNb[t.id] && rank[t.id] >= T * 0.35 && rank[t.id] < T * 0.7 && !(t.twin >= 0);
     const r2 = mulberry32(spec.seed * 31 + attempt + 17);
     if (spec.mystery > 0){ const pool = tiles.filter(late); for (let k = 0; k < spec.mystery && pool.length; k++) pool.splice(Math.floor(r2() * pool.length), 1)[0].mystery = true; }
     if (spec.chains > 0) chainTiles(tiles, shape, spec.chains, r2, (t) => late(t) && !t.mystery);
-    for (const t of tiles) if (t.depth === 0 && t.cat >= (spec.thaw || K) && hasNb[t.id] && u[t.id] < (spec.frost || 0) && !t.mystery && t.chain < 0) t.ice = true;
+    for (const t of tiles) if (t.depth === 0 && t.cat >= (spec.thaw || K) && hasNb[t.id] && u[t.id] < (spec.frost || 0) && !t.mystery && t.chain < 0 && !(t.twin >= 0)) t.ice = true;
     const cand = finishLevel(li, spec, tiles, shape.crates.map((p, i) => ({ id: i, x: p.x, y: p.y, z: p.z })), picked.keys, picked.names, picked.sizes, maxD);
     cand.order = order;                                        // порядок τ (tune3 ищет замок перестановками в поздней части)
+    labMarks(cand, spec);
     if (greedyRunL(cand).win) L = cand;
   }
   if (!L) throw new Error('level ' + (li + 1) + ': generator found no solvable layout');
   return L;
+}
+// ——— Лаборатория геймплея (PRT-26, 29.11): двусторонний кубик, скрытая тема, босс. Только при spec.duo / hiddenTheme / boss. ———
+// Вторые слова двусторонних: D слов (не карточек) из очереди уровня в случайных местах — их категории случайны (по размеру
+// категорий); остальная очередь раскладывается по клеткам как обычно. → вынутые элементы (очередь укорочена на месте).
+function duoPull(seq, D, rnd){
+  const words = []; seq.forEach((e, k) => { if (e.kind === 'word') words.push(k); });
+  const take = new Set(); while (take.size < Math.min(D, words.length)) take.add(words[Math.floor(rnd() * words.length)]);
+  const out = seq.filter((e, k) => take.has(k));
+  for (let k = seq.length - 1; k >= 0; k--) if (take.has(k)) seq.splice(k, 1);
+  return shuffle(out, rnd);
+}
+// Посадить вторые слова на клетки: слово снаружи (глубина 0) с соседом, без механик, в окне τ [duoLo, duoHi) (по умолчанию 0,05–0,85);
+// категория первого слова — другая и ближе duoNear (2) по порядку лент (оба слова нужны примерно в одно время — выбор, какое брать первым,
+// что-то значит); не нашлось — любая другая, потом любая. spec.duoBoth — сперва клетки, у которых со старта открыта видимая грань (не низ
+// и не зад, CFG.DUO_SEEN) каждой стороны: игрок видит оба цвета сразу. Второе слово — новый элемент в конце tiles (id ≥ T, host — клетка, у клетки twin). occ — занятые позиции.
+function duoPlace(tiles, B, spec, hasNb, rank, T, rnd, occ){
+  const lo = spec.duoLo === undefined ? 0.05 : spec.duoLo, hi = spec.duoHi === undefined ? 0.85 : spec.duoHi, near = spec.duoNear || 2;
+  const open = (t, ds) => ds.some(d => !occ.has(pkey(t.x + DIRS[d][0], t.y + DIRS[d][1], t.z + DIRS[d][2])));
+  const all = tiles.filter(t => t.kind === 'word' && t.depth === 0 && hasNb[t.id] && rank[t.id] >= T * lo && rank[t.id] < T * hi);
+  const seen = (ds) => ds.filter(d => CFG.DUO_SEEN.includes(d));
+  const both = spec.duoBoth ? all.filter(t => open(t, seen(CFG.DUO_A)) && open(t, seen(CFG.DUO_B))) : [];
+  for (const b of B){
+    let free = both.filter(t => !(t.twin >= 0));
+    if (!free.length) free = all.filter(t => !(t.twin >= 0));
+    let pool = free.filter(t => t.cat !== b.cat && Math.abs(t.cat - b.cat) <= near);
+    if (!pool.length) pool = free.filter(t => t.cat !== b.cat);
+    if (!pool.length) pool = free;
+    if (!pool.length) break;
+    const a = pool[Math.floor(rnd() * pool.length)], id = tiles.length;
+    tiles.push(Object.assign({}, b, { id, x: a.x, y: a.y, z: a.z, depth: a.depth, chain: -1, host: a.id }));
+    a.twin = id;
+  }
+}
+// Отметки лаборатории на готовом уровне: число двусторонних (L.duoN) и скрытые темы (L.hiddenCats — номера категорий, кроме первой:
+// старт уровня — с известной темы). Свой поток случайности — раскладка от отметок не зависит.
+function labMarks(L, spec){
+  const d = L.tiles.filter(t => t.host >= 0).length; if (d) L.duoN = d;
+  if (spec.hiddenTheme > 0){
+    const r = mulberry32(spec.seed ^ 0x7e3e), ks = shuffle(Array.from({ length: L.K - 1 }, (_, k) => k + 1), r);
+    L.hiddenCats = ks.slice(0, Math.min(spec.hiddenTheme, L.K - 1)).sort((a, b) => a - b);
+  }
+}
+// Вторая сторона двустороннего: элемент той же клетки, ещё на поле (−1 — нет).
+function duoOther(s, i){ const t = s.L.tiles[i], o = t.twin >= 0 ? t.twin : t.host >= 0 ? t.host : -1; return o >= 0 && s.alive[o] ? o : -1; }
+// Клетка занята: элемент клетки на поле или (у двустороннего) её второе слово.
+function cellOn(s, i){ if (s.alive[i]) return true; const w = s.L.tiles[i].twin; return w >= 0 && !!s.alive[w]; }
+// Босс (spec.boss = { shape, thaw?, frost? }): две глубокие фигуры подряд в одном уровне. Клетки второй — tile.part 1 (свои координаты, свои
+// соседи и ящики); τ второй идёт после всей первой, поэтому ленты категорий продолжаются во второй фигуре. Лёд — по каждой фигуре от её
+// первой категории (thaw / frost первой, boss.thaw / boss.frost второй).
+function buildBossFrom(spec, li, avoid){
+  const P = [spec.shape, spec.boss.shape].map(name => { const sh = parseShape(name), at = new Set(sh.tiles.map(q => pkey(q.x, q.y, q.z)));
+    return { sh, depth: peelDepth(sh.tiles, sh.crates), nb: sh.tiles.map(q => DIRS.some(d => at.has(pkey(q.x + d[0], q.y + d[1], q.z + d[2])))) }; });
+  const cells = [];
+  P.forEach((Q, p) => Q.sh.tiles.forEach((q, i) => cells.push({ p, x: q.x, y: q.y, z: q.z, depth: Q.depth[i], nb: Q.nb[i] })));
+  const T = cells.length, T1 = P[0].sh.tiles.length, K = spec.K, I = T - K, base = Math.floor(I / K), rem = I % K, tries = spec.tries || CFG.GEN_TRIES;
+  const maxD = Math.max(...cells.map(c => c.depth));
+  let L = null;
+  for (let attempt = 0; attempt < tries && !L; attempt++){
+    const rnd = mulberry32(spec.seed + attempt * 7919);
+    const picked = pickContent(spec, Array.from({ length: K }, (_, k) => base + (k < rem ? 1 : 0)), rnd, avoid || []);
+    if (!picked) continue;
+    const rs = mulberry32((spec.seed ^ 0x2545f491) + attempt * 7919);
+    const tau = cells.map(c => c.p * 1e6 - c.y * 10 + c.depth * (spec.dw || 0) + rs() * (spec.mix || 0));
+    const order = cells.map((c, i) => i).sort((a, b) => tau[a] - tau[b] || a - b);
+    const seq = [];
+    picked.keys.forEach((key, k) => { seq.push({ kind: 'cat', cat: k, label: picked.names[k], emoji: null, key });
+      for (const it of picked.items[k]) seq.push({ kind: 'word', cat: k, label: it.label, emoji: it.emoji }); });
+    const tiles = new Array(T); order.forEach((c, r) => { tiles[c] = seq[r]; });
+    // категории продолжаются во второй фигуре: граница фигур пришлась на границу категорий (вторая начинается с карточки) — последнее слово
+    // первой и первое слово второй меняются местами: обе темы — в обеих фигурах (слово второй темы в первой ждёт в лотке или карточку)
+    { const a = order[T1 - 1], b = order[T1 + 1]; if (tiles[order[T1]].kind === 'cat' && tiles[a].kind === 'word' && b !== undefined && tiles[b].kind === 'word'){ const x = tiles[a]; tiles[a] = tiles[b]; tiles[b] = x; } }
+    const u = cells.map(() => rs());
+    cells.forEach((c, i) => { tiles[i] = Object.assign({}, tiles[i], { id: i, x: c.x, y: c.y, z: c.z, depth: c.depth, chain: -1, part: c.p }); });
+    const first = [tiles[order[0]].cat, tiles[order[T1]].cat], th = [spec.thaw || K, spec.boss.thaw || spec.thaw || K];
+    const fr = [spec.frost || 0, spec.boss.frost === undefined ? spec.frost || 0 : spec.boss.frost];
+    for (const t of tiles) if (t.depth === 0 && cells[t.id].nb && t.cat - first[t.part] >= th[t.part] && u[t.id] < fr[t.part]) t.ice = true;
+    const crates = []; P.forEach((Q, p) => Q.sh.crates.forEach(q => crates.push({ id: crates.length, x: q.x, y: q.y, z: q.z, part: p })));
+    const cand = finishLevel(li, spec, tiles, crates, picked.keys, picked.names, picked.sizes, maxD);
+    cand.order = order; cand.boss = 2; cand.partT = [T1, T - T1];
+    labMarks(cand, spec);
+    if (greedyRunL(cand).win) L = cand;
+  }
+  if (!L) throw new Error('level ' + (li + 1) + ': generator found no solvable layout');
+  return L;
+}
+// Босс: первая фигура снята целиком (ни одного элемента part 0 на поле) — открывается вторая (stage 1, шаг part после разбора лотка).
+function bossStage(n, steps){
+  if (!n.L.boss || n.stage > 0) return;
+  for (let i = 0; i < n.alive.length; i++) if (n.alive[i] && !n.L.tiles[i].part) return;
+  n.stage = 1; if (steps) steps.push({ k: 'part', stage: 1 });
+}
+// Лаборатория: пробные уровни вне линейки (LAB_LEVELS — блок УРОВНИ, word-cube/levels.lab.json, пишет cube-levels/lab/gameplay.mjs). Уровень k
+// (с 0) — без запрета категорий, li = LAB_LI + k (бустеры открыты, обучения линейки нет), раскладка — ровно подобранная (tries 1).
+const LAB_LI = 900;
+function labLevels(){ return typeof LAB_LEVELS !== 'undefined' && Array.isArray(LAB_LEVELS) ? LAB_LEVELS : []; }
+function buildLab(k){ return buildLevelFrom(Object.assign({ tries: 1 }, labLevels()[k]), LAB_LI + k, []); }
+// Скрытая тема: показывать ли имя категории cat при слоте sl (null — карточка ещё не в слоте): не скрытая — да; скрытая — когда в неё
+// собрано CFG.THEME_REVEAL слов (или категория закрыта — open[cat]). open — уже открытые (оболочка помнит их до конца уровня).
+function themeShown(L, cat, sl, open){
+  if (!L.hiddenCats || !L.hiddenCats.includes(cat) || (open && open[cat])) return true;
+  return !!sl && sl.cat === cat && sl.total - sl.left >= CFG.THEME_REVEAL;
 }
 // Лёд: вморозить count кубиков снаружи фигуры (глубина 0), у которых есть сосед-кубик — его снятие и растопит лёд.
 // Глубже нет смысла: внутренний кубик открывается только снятием соседа, а оно и так растопит лёд, — игрок его не увидит.
@@ -549,10 +690,11 @@ function chainTiles(tiles, shape, count, rnd, extra){   // extra — доп. у�
   }
 }
 function finishLevel(li, spec, tiles, crates, catKeys, catNames, sizes, maxD){
-  const occ = new Map();
-  tiles.forEach(t => occ.set(pkey(t.x, t.y, t.z), { t: 'tile', i: t.id }));
-  crates.forEach(c => occ.set(pkey(c.x, c.y, c.z), { t: 'crate', i: c.id }));
-  const nbr = tiles.map(t => DIRS.map(d => occ.get(pkey(t.x + d[0], t.y + d[1], t.z + d[2])) || null));
+  // клетка — по позиции (у босса — ещё и по фигуре: part, свои координаты); второе слово двустороннего (host) клетку не занимает
+  const occ = new Map(), at = (q, x, y, z) => (q.part ? q.part + '#' : '') + pkey(x, y, z);
+  tiles.forEach(t => { if (!(t.host >= 0)) occ.set(at(t, t.x, t.y, t.z), { t: 'tile', i: t.id }); });
+  crates.forEach(c => occ.set(at(c, c.x, c.y, c.z), { t: 'crate', i: c.id }));
+  const nbr = tiles.map(t => DIRS.map(d => occ.get(at(t, t.x + d[0], t.y + d[1], t.z + d[2])) || null));
   const crateAdj = tiles.map((t, i) => nbr[i].filter(o => o && o.t === 'crate').map(o => o.i));
   // spec.access (проба v3): 'side' — берётся через верх или бок, не через низ; 'top' — только через верх
   const access = spec.access === 'side' ? [1, 1, 1, 0, 1, 1] : spec.access === 'top' ? [0, 0, 1, 0, 0, 0] : null;
@@ -573,14 +715,14 @@ function newState(L, extra){
   return { L, li: L.li, alive: new Uint8Array(L.tiles.length).fill(1), crate: new Uint8Array(L.crates.length).fill(1),
     slots: new Array(CFG.CAT_SLOTS).fill(null), slotOpen: Array.from({ length: CFG.CAT_SLOTS }, (_, i) => i < ez.catOpen),
     buffer: [], bufCap: cap, bufBase: cap, lost: false, lostTile: -1, moves: 0, frozen: Uint8Array.from(L.tiles, t => t.ice ? 1 : 0),
-    hidden: Uint8Array.from(L.tiles, t => t.mystery ? 1 : 0) };
+    hidden: Uint8Array.from(L.tiles, t => t.mystery ? 1 : 0), stage: 0 };   // stage — фигура босса (лаборатория), у прочих 0
 }
 // Предел лотка с рекламным местом (ревайв, реклама): лоток уровня + BUF_BONUS, не больше BUF_MAX.
 function trayMax(s){ return Math.min(CFG.BUF_MAX, (s.bufBase || CFG.BUF_SLOTS) + CFG.BUF_BONUS); }
 function createState(li){ return newState(buildLevel(li)); }
 function cloneState(s){
   return { L: s.L, li: s.li, alive: s.alive.slice(), crate: s.crate.slice(), slots: s.slots.map(x => x && { cat: x.cat, left: x.left, total: x.total }),
-    slotOpen: s.slotOpen.slice(), buffer: s.buffer.slice(), bufCap: s.bufCap, bufBase: s.bufBase, lost: s.lost, lostTile: s.lostTile, moves: s.moves, frozen: s.frozen.slice(), hidden: s.hidden.slice() };
+    slotOpen: s.slotOpen.slice(), buffer: s.buffer.slice(), bufCap: s.bufCap, bufBase: s.bufBase, lost: s.lost, lostTile: s.lostTile, moves: s.moves, frozen: s.frozen.slice(), hidden: s.hidden.slice(), stage: s.stage };
 }
 function snap(s){ return { slots: s.slots.map(x => x && { cat: x.cat, left: x.left, total: x.total }), slotOpen: s.slotOpen.slice(), buffer: s.buffer.slice(), bufCap: s.bufCap }; }
 
@@ -588,7 +730,18 @@ function isExposed(s, i){
   if (s.frozen && s.frozen[i]) return false;     // вмороженный не тапается
   if (!s.alive[i]) return false;
   const nb = s.L.nbr[i], acc = s.L.access;       // access — грани, через которые кубик берётся (spec.access; нет — любая)
+  if (s.L.duoN || s.L.boss) return labExposed(s, i, nb);
   for (let d = 0; d < 6; d++){ if (acc && !acc[d]) continue; const o = nb[d]; if (!o) return true; if (o.t === 'tile' ? !s.alive[o.i] : !s.crate[o.i]) return true; }
+  return false;
+}
+// Лаборатория: вторая фигура босса закрыта, пока стоит первая; сторона двустороннего (пока стоят оба слова) — только через свои грани
+// (DUO_A у клетки, DUO_B у второго слова); соседняя клетка занята, пока на ней хоть одно слово (cellOn).
+function labExposed(s, i, nb){
+  const t = s.L.tiles[i];
+  if (s.L.boss && (t.part | 0) > s.stage) return false;
+  const dirs = duoOther(s, i) >= 0 ? (t.host >= 0 ? CFG.DUO_B : CFG.DUO_A) : null;
+  for (let k = 0; k < 6; k++){ const d = dirs ? dirs[k] : k; if (d === undefined) break;
+    const o = nb[d]; if (!o) return true; if (o.t === 'tile' ? !cellOn(s, o.i) : !s.crate[o.i]) return true; }
   return false;
 }
 function legalMoves(s){ const out = []; if (s.lost) return out; for (let i = 0; i < s.alive.length; i++) if (isExposed(s, i)) out.push(i); return out; }
@@ -599,6 +752,7 @@ function freeSlot(s){ for (let i = 0; i < s.slots.length; i++) if (s.slotOpen[i]
 // Магнит может снять и вмороженный — лёд уходит с ним; снятая вслепую загадка тоже перестаёт быть загадкой.
 function removeTile(n, i, steps){
   n.alive[i] = 0; n.frozen[i] = 0; n.hidden[i] = 0;
+  if (n.L.duoN){ const o = duoOther(n, i); if (o >= 0){ if (steps) steps.push({ k: 'flip', tile: i, keep: o }); return; } }   // двусторонний: кубик остаётся вторым словом
   for (const c of n.L.crateAdj[i]) if (n.crate[c] === 1){
     if (n.L.crates[c].chest){ n.crate[c] = 2; if (steps) steps.push({ k: 'chestOpen', crate: c }); }   // сундук открылся — ждёт тапа
     else { n.crate[c] = 0; if (steps) steps.push({ k: 'crate', crate: c }); } }
@@ -656,6 +810,7 @@ function applyMove(s, i, steps){
   }
   n.moves++;
   resolve(n, steps);
+  bossStage(n, steps);
   return n;
 }
 function isWin(s){ if (s.buffer.length) return false; for (let i = 0; i < s.alive.length; i++) if (s.alive[i]) return false;
@@ -681,10 +836,11 @@ function unlockBuffer(s, steps){ const n = cloneState(s); n.bufCap = Math.min(tr
 function magnet(s, steps){
   if (s.lost) return s;
   let best = -1, bestCnt = 0;
-  s.slots.forEach((sl, i) => { if (!sl) return; let c = 0; s.L.tiles.forEach(t => { if (s.alive[t.id] && t.kind === 'word' && t.cat === sl.cat) c++; }); if (c > bestCnt){ bestCnt = c; best = i; } });
+  const here = (t) => !s.L.boss || (t.part | 0) <= s.stage;      // босс: только из стоящей фигуры
+  s.slots.forEach((sl, i) => { if (!sl) return; let c = 0; s.L.tiles.forEach(t => { if (s.alive[t.id] && t.kind === 'word' && t.cat === sl.cat && here(t)) c++; }); if (c > bestCnt){ bestCnt = c; best = i; } });
   if (best < 0) return s;
   const n = cloneState(s), cat = n.slots[best].cat;
-  const pool = n.L.tiles.filter(t => n.alive[t.id] && t.kind === 'word' && t.cat === cat)
+  const pool = n.L.tiles.filter(t => n.alive[t.id] && t.kind === 'word' && t.cat === cat && here(t))
     .sort((a, b) => (isExposed(n, b.id) - isExposed(n, a.id)) || (a.depth - b.depth));
   for (const t of pool.slice(0, CFG.MAGNET_PULL)){
     n.slots[best].left--; removeTile(n, t.id, steps);
@@ -692,6 +848,7 @@ function magnet(s, steps){
   }
   n.moves++;
   resolve(n, steps);
+  bossStage(n, steps);
   return n;
 }
 
@@ -715,7 +872,8 @@ function moveScore(s, i){
 function tileScore(s, i){
   const t = s.L.tiles[i], room = s.bufCap - s.buffer.length;
   let reveal = 0;
-  for (const o of s.L.nbr[i]) if (o && o.t === 'tile' && s.alive[o.i] && !isExposed(s, o.i) && s.L.tiles[o.i].kind === 'cat') reveal++;
+  if (!(s.L.duoN && duoOther(s, i) >= 0))           // двусторонний, у которого остаётся второе слово, клетку не освобождает
+    for (const o of s.L.nbr[i]) if (o && o.t === 'tile' && s.alive[o.i] && !isExposed(s, o.i) && s.L.tiles[o.i].kind === 'cat') reveal++;
   if (t.kind === 'word'){
     const a = activeSlot(s, t.cat);
     if (a >= 0) return 1000 - s.slots[a].left * 10 + reveal * 5;
@@ -806,6 +964,8 @@ function bandMiss(rate, band){ const b = CFG.BANDS[band]; if (!b) return 0; retu
 // Общая для Word Cube и Picto Cube: источник — cube-levels/ui-logic.js, вписывает cube-levels/inject.mjs
 // в ЯДРО игр (здесь руками не править). Тесты — cube-levels/test.mjs через core-load игр.
 // ---------------------------------------------------------------------------
+// Тост скрытой темы: «??? is a hidden theme — collect N words to reveal it» (N — CFG.THEME_REVEAL, ключ hidden_reveal_after).
+function themeTip(n){ return '??? is a hidden theme \u2014 collect ' + n + (n === 1 ? ' word' : ' words') + ' to reveal it'; }
 const UI_CFG = {
   // звук (F3.3)
   SFX_MASTER: 0.5,          // громкость общей шины: все тоны и шумы идут в неё, дальше компрессор
@@ -1093,6 +1253,20 @@ const UI_CFG = {
   DAILY_TRIES: 8,           //   генератор не нашёл раскладку по сиду — следующий сид (+DAILY_SEED_STEP), не больше стольких раз
   DAILY_SEED_STEP: 104729,
   DAILY_SIL_PX: 76,         // экран дня: силуэт фигуры дня — не больше стольких px
+  // Лаборатория геймплея (PRT-26, 29.11). Двусторонний кубик: сторона A — тёплая (персик), B — холодная (сирень); оба отличимы от золота
+  // категорий и голубого льда; edge — кромка плашки, top / bot — градиент, mark — метка (A — треугольник, B — кружок и пунктир, duoMark).
+  DUO_A: { edge: '#d2603a', top: '#ffdcc6', bot: '#ffac82', mark: '#c4472a' },
+  DUO_B: { edge: '#6c6ad6', top: '#e8e7ff', bot: '#bdbaf8', mark: '#5652c8' },
+  DUO_MARK_PX: 40,          //   размер метки стороны, px текстуры 256
+  DUO_FLIP_MS: 380,
+  DUO_FACE_S: 0.6,          //   у стороны двустороннего точка на экране — центр грани; размер для руки и кольца — эта доля кубика         //   переворот: кубик поворачивается на 180° вокруг вертикали, на середине все грани — второе слово
+  DUO_INTRO: 'Each color is a different word \u2014 tap the side you need',   // тост знакомства (рука — на нужной стороне)
+  // скрытая тема: тост на старте уровня со «???» (разово за сеанс), открытие имени — подскок билетика с искрами
+  THEME_TIP: themeTip(CFG.THEME_REVEAL),   // тост скрытой темы (знакомство — с рукой на «???»); ключ hidden_reveal_after меняет число
+  THEME_SPARKS: 26,
+  // босс: заставка «Part 2» — первая фигура улетает (PART_OUT_MS), потом падает вторая; всего PART_MS до ввода
+  PART_OUT_MS: 650, PART_MS: 1500,
+  BOSS_TIP: 'Boss: two shapes in a row \u2014 the tray and categories carry over',
 };
 
 // Звон сбора (F3.7): n-й сбор категории (1 — первое слово) — n-я ступень мажорной пентатоники от C5, Гц. n по модулю длины
@@ -1988,6 +2162,14 @@ function parseBandMap(v, lo, hi){
   for (const k of ['easy', 'mid', 'hard']){ const n = Number(v[k]); if (Number.isInteger(n) && n >= lo && n <= hi) out[k] = n; }
   return out;
 }
+// Скрытая тема (версия 12, PRT-26): hidden_theme (true/false, строкой тоже; по умолчанию true), hidden_theme_from_level (позиция с 1, целое
+// ≥ 1; 45), hidden_reveal_after (слов в слоте до имени, целое 1–8; 2). Неверное значение — по умолчанию; не задано (undefined) — тоже.
+function parseHiddenCfg(on, from, reveal){
+  const v = x => { if (typeof x === 'string'){ try { return JSON.parse(x); } catch (e) { return x; } } return x; };
+  const int = (x, d, lo, hi) => { const n = Number(v(x)); return x !== undefined && x !== null && x !== '' && Number.isInteger(n) && n >= lo && n <= hi ? n : d; };
+  const o = v(on);
+  return { on: !(o === false || o === 0 || o === 'false' || o === 'off'), from: int(from, 45, 1, 100000), reveal: int(reveal, 2, 1, 8) };
+}
 // assist_after_fails: после N проигрышей подряд на одном уровне следующая попытка — с +1 местом лотка (0 — выключено).
 function assistExtra(fails, N){ return N > 0 && (fails | 0) >= N ? 1 : 0; }
 // Открытие сундука: монеток в полёте (по одной на COIN_PER_FLY монет, 3–8), частиц вспышки, длительность «подскока» крышки, мс.
@@ -2603,6 +2785,8 @@ const LEVEL_CATS = [
 ];
 // Сундуки уровней линейки (cube-levels/chests.mjs) — ящик с монетами, chestSpot / markChests.
 const LEVEL_CHESTS = [0,0,0,0,0,0,0,[3,1,1,0],[3,2,1,1],0,0,0,[3,1,1,0],[2,2,1,0],[3,4,1,0],0,[4,6,1,0],0,0,[3,5,1,0],0,[2,2,1,1],0,[3,4,1,0],0,0,[0,2,1,0],[5,2,1,0],0,0,0,[3,0,2,0],0,[3,3,1,0],[3,1,2,1],0,0,[3,2,2,0],[5,2,1,0],0,0,[4,3,2,1],0,0,0,[3,2,2,0],[4,6,1,0],0,0,[2,6,1,0],[5,3,2,0],0,[3,1,1,1],0,0,[2,3,2,0],0,[2,2,1,0],0,0,[4,3,2,0],0,[3,1,1,0],0,[3,1,1,0],0,0,[2,1,1,1],0,0,0,0,[5,2,1,0],0,0,0,0,0,[3,4,1,1],[3,4,2,0],0,[3,2,1,0],[2,7,1,0],0,0,0,[1,2,2,0],0,[3,3,2,1],0,0,[3,6,2,0],[3,1,1,1],0,[3,1,1,0],0,0,0,[3,0,1,0],[3,4,2,0],[3,1,1,1],0,0,0,0,0,[5,2,1,0],0,0,0,[5,3,2,0],[0,2,1,0],0,[3,6,1,0],0,[3,1,1,1],0,[3,2,1,0],0,0,[3,3,2,0],0,[2,1,1,1],0,0,[3,4,1,0],0,0,[1,3,2,0],0,0,0,[3,5,1,1],[2,1,2,0],0,[5,2,1,0],0,0,[3,4,1,0],[1,6,1,0],0,[3,2,2,0],0,[1,2,2,0],0,[3,3,1,1],0,0,[2,6,1,0],0,0,[3,1,1,1],[2,1,1,0],0,0,[3,2,1,0],0,0,[4,3,2,0],0,0,0,[2,1,2,0],[3,2,1,0],0,0,[3,2,2,1],0,0,[3,4,2,0],[2,0,1,1],0,0,0,0,0,[1,2,2,0],[1,6,1,0],0,0,[1,3,1,1],0,[1,3,2,0],0,0,[3,2,1,0],0,0,0,[3,4,1,0],[3,0,2,0],0,0,[3,1,1,0],0,[5,2,1,0],[3,2,2,1],0,0,0,[2,0,1,0],[3,1,1,1],[2,3,2,0],0,0,0,0,0,0,0,[5,2,1,0],0,0,0,[3,2,1,1],0,0,[4,3,1,0],[4,3,2,0],0,0,0,[2,1,1,0],[2,0,1,0],[3,5,1,0],0,0,[3,1,1,1],0,[3,4,1,0],[2,0,1,0],0,0,[3,4,1,1],0,[2,2,2,0],[1,2,2,0],0,0,0,[4,3,2,0],0,0,0,[3,1,1,0],0,0,[3,6,1,0],0,[3,2,1,1],[3,2,2,0],0,0,[2,3,2,0],[3,5,0,0],0,0,[2,1,1,0],0,[3,4,1,1],0,[3,1,1,0],0,[1,2,2,0],0,[5,2,1,0],0,0,[3,3,2,1],0,0,0,0,0,0,0,[3,2,1,1],0,0,0,[3,2,1,1],0,0,[3,2,2,0],[3,5,2,0],0,0,[4,3,1,0],0,0,[2,0,1,0],[5,2,1,0],0,[3,4,1,1],0,0,[1,2,2,0],[4,6,1,0],[5,2,1,0],0];
+// Скрытая тема уровней линейки (cube-levels/hidden.mjs) — категории под «???», markHidden; ключ hidden_theme выключает.
+const LEVEL_HIDDEN = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,["Furniture"],0,0,["City"],0,0,0,["Fishing"],0,0,["Mail"],0,0,0,["Trees"],0,0,["Clothes"],0,0,0,["School"],0,0,["Cheese"],0,0,0,["Space","City"],0,0,["Capitals"],0,0,0,["Books","Sports"],0,0,["Body"],0,0,0,["Countries","Halloween"],0,0,["Makeup"],0,0,0,["Months","Money"],0,0,["Drinks"],0,0,0,["Flowers"],0,0,["Rooms"],0,0,0,["Numbers","Gym"],0,0,["City"],0,0,0,["Cleaning","Books"],0,0,["Dances"],0,0,0,["Dinosaurs"],0,0,["Pirates"],0,0,0,["Rooms"],0,0,["Money"],0,0,0,["Tools","Clothes"],0,0,0,["Vehicles"],0,0,0,["Hats","Zodiac"],0,0,["Space"],0,0,0,["Meat"],0,0,["Jewelry"],0,0,0,["Internet"],0,0,["Insects"],0,0,0,["Dances","Fishing"],0,0,["Fabrics"],0,0,0,["Clothes","Body"],0,0,["Trees"],0,0,0,["Landscapes"],0,0,["Garden"],0,0,0,["Flowers","Measures"],0,0,["Vehicles"],0,0,0,["Hairstyles","Gym"],0,0,["Circus"],0,0,0,["Halloween"],0,0,["Sports"],0,0,0,["Kitchen","Drinks"],0,0,["Wild West"],0,0,0,["Vehicles","Dances"],0,0,["Hairstyles"],0,0,0,["Circus"],0,0,["Flowers"],0,0,0,["Herbs","Sports"],0,0,["Drinks"],0,0,0,["Wild West","Time units"],0,0,["Jobs"],0,0,0,["Numbers"],0,0,["Beach"],0,0,0,["Camping","Flowers"],0,0,["Car parts"],0,0,0,["Garden","Books"],0,0,["Baby"],0,0,0,["Dances"],0,0,["Fishing"],0,0,0,["Beach","Circus"],0,0,["Tools"],0,0,0,["Wild animals","Landscapes"],0,0,["Halloween"],0,0,0,["Baby"],0,0,["Wild West"],0,0,0,["Numbers","Capitals"],0,0,["Furniture"],0,0,0,["Shoes"],0,0];
 /* КОНЕЦ УРОВНЕЙ */
 
 /* СОДЕРЖИМОЕ */
@@ -2942,6 +3126,9 @@ function readSdkConfig(){
     CFG.CHEST_COINS = int(pfSdk.config.get("chest_coins", 10), CFG.CHEST_COINS, 0, 10000);
     CFG.CHEST_GOLD_COINS = int(pfSdk.config.get("chest_gold_coins", 25), CFG.CHEST_GOLD_COINS, 0, 10000);
     CFG.CHEST_FROM = int(pfSdk.config.get("chest_from_level", 8), CFG.CHEST_FROM, 1, 100000);
+    // версия 12 (PRT-26, 29.11): скрытая тема в линейке — выключатель, первая позиция, слов до имени; кэш уровней собран со старыми
+    const hid = parseHiddenCfg(pfSdk.config.get("hidden_theme", true), pfSdk.config.get("hidden_theme_from_level", 45), pfSdk.config.get("hidden_reveal_after", 2));
+    CFG.HIDDEN_THEME = hid.on; CFG.HIDDEN_FROM = hid.from; CFG.THEME_REVEAL = hid.reveal; UI_CFG.THEME_TIP = themeTip(hid.reveal); LEVEL_CACHE.clear();
     applyLevelOrder(pfSdk.config.get("level_order", []));
     UI_CFG.FREE_REVIVE = val(pfSdk.config.get("free_revive", true)) !== false;
     UI_CFG.INTER_FROM = int(pfSdk.config.get("inter_start_level", 15), UI_CFG.INTER_FROM, 1, 100000);   // первая межуровневая — после победы на нём
@@ -2958,7 +3145,7 @@ function readSdkConfig(){
     CFG.ENDLESS_FROM = int(pfSdk.config.get("loop_from_level", 13), CFG.ENDLESS_FROM + 1, 1, LEVELS.length) - 1;   // после последнего — по кругу с этого уровня
     applyLevelOverrides(val(pfSdk.config.get("level_overrides", {})));
     log('event', 'remote', 'skip=' + RC.skip_levels.join(',') + ' trayBand=' + JSON.stringify(CFG.TRAY_BY_BAND) + ' catBand=' + JSON.stringify(CFG.CAT_OPEN_BY_BAND) + ' assist=' + RC.assist
-      + ' chest=' + CFG.CHEST_COINS + '/' + CFG.CHEST_GOLD_COINS + '@' + CFG.CHEST_FROM + ' order=' + (LEVEL_SRC ? 'on' : 'off') + ' coins=' + UI_CFG.COINS_WIN + ' price=' + UI_CFG.SHOP_PRICE.hint + '/' + UI_CFG.SHOP_PRICE.magnet + ' start=' + CFG.BOOSTERS_START + ' ad=' + CFG.BOOSTER_AD_GIVES + ' inter=' + UI_CFG.INTER_FROM + (UI_CFG.INTER_ON_RETRY ? '+retry' : ''));
+      + ' chest=' + CFG.CHEST_COINS + '/' + CFG.CHEST_GOLD_COINS + '@' + CFG.CHEST_FROM + ' hidden=' + (CFG.HIDDEN_THEME ? 'on@' + CFG.HIDDEN_FROM + '/' + CFG.THEME_REVEAL : 'off') + ' order=' + (LEVEL_SRC ? 'on' : 'off') + ' coins=' + UI_CFG.COINS_WIN + ' price=' + UI_CFG.SHOP_PRICE.hint + '/' + UI_CFG.SHOP_PRICE.magnet + ' start=' + CFG.BOOSTERS_START + ' ad=' + CFG.BOOSTER_AD_GIVES + ' inter=' + UI_CFG.INTER_FROM + (UI_CFG.INTER_ON_RETRY ? '+retry' : ''));
   } catch (e) { log('event', 'remote', 'sdk-error'); }
 }
 // level_order (версия 11): [номера уровней levels.json по позициям] — parseLevelOrder (ЛОГИКА UI) и setLevelOrder (ПРАВИЛА). Нужна таблица
@@ -3140,6 +3327,11 @@ const Sfx = {
     if (name === 'chest'){ const g = arg ? 1.12 : 1; [784, 988, 1175, 1568].forEach((f, k) => this.tone(f * g, 0.16, 'triangle', 0.1, k * 0.055)); this.hiss(0.12, 3200, 0.05, 0); }   // сундук (версия 11): арпеджио, золотой — выше
     if (name === 'iceTap'){ this.tone(2300, 0.06, 'sine', 0.07); this.tone(3400, 0.05, 'sine', 0.04, 0.025); }
     if (name === 'intro'){ for (let k = 0; k < 5; k++) this.tone(380 + k * 60, 0.05, 'triangle', 0.06, 0.12 + k * 0.07); }
+    // лаборатория геймплея (PRT-26, 29.11): переворот двустороннего — «вжик» вверх двумя тонами; имя скрытой темы открылось — три светлых
+    // ноты; вторая фигура босса — подъём на кварту с шорохом
+    if (name === 'flip'){ this.tone(520, 0.09, 'triangle', 0.14, 0, 880); this.tone(880, 0.12, 'sine', 0.08, 0.08, 1180); }
+    if (name === 'theme'){ [880, 1109, 1319].forEach((f, k) => this.tone(f, 0.16, 'sine', 0.11, k * 0.07)); this.hiss(0.2, 6500, 0.03, 0.12); }
+    if (name === 'part'){ this.tone(392, 0.2, 'triangle', 0.16); this.tone(523, 0.28, 'triangle', 0.16, 0.16); this.hiss(0.4, 2400, 0.05, 0.05); }
   },
 };
 // --- хаптика (F3.2): Android — navigator.vibrate в момент эффекта, как было; iOS 18+ — системный тик скрытого
@@ -3197,14 +3389,20 @@ function roundedBox(size, r, seg){
 // Подпись — в одну или две строки (fitLabel: по пробелу, дефису или таблице переносов HYPHENS), кегль до UI_CFG.LABEL_MAX_PX.
 // Картинке — плашка шире (отступ UI_CFG.PIC_INSET). Итоговый кегль (или размер картинки) — в V.labelPx[id] для замеров.
 // У категории-признака (Picto, решение 4) под ленточкой — значок: цветная точка или эмодзи (TRAIT_CUBE_PX); подпись выше.
+// Двусторонний кубик (лаборатория, PRT-26 29.11): сторона A (у клетки tile.twin) — тёплая плашка, сторона B (tile.host — второе слово) —
+// холодная (UI_CFG.DUO_A_* / DUO_B_*); признак не только цветом (§9): у A — треугольник в левом верхнем углу, у B — кружок в правом верхнем
+// и пунктирная рамка (duoMark).
 function drawLabel(c, tile){
   const S = 256, isCat = tile.kind === 'cat', U = UI_CFG, pic = !!(tile.emoji && EMOJI.mode !== 'text');
+  const duo = tile.twin >= 0 ? 'A' : tile.host >= 0 ? 'B' : null, D = duo && U['DUO_' + duo];
   c.clearRect(0, 0, S, S);
   const inset = pic ? U.PIC_INSET : 8, rr = 34;
-  c.fillStyle = isCat ? '#c08d2a' : '#dccfb6'; c.beginPath(); c.roundRect(inset, inset, S - inset * 2, S - inset * 2, rr); c.fill();
+  c.fillStyle = D ? D.edge : isCat ? '#c08d2a' : '#dccfb6'; c.beginPath(); c.roundRect(inset, inset, S - inset * 2, S - inset * 2, rr); c.fill();
   const grad = c.createLinearGradient(0, inset, 0, S - inset);
-  if (isCat){ grad.addColorStop(0, '#fde39a'); grad.addColorStop(1, '#f2c254'); } else { grad.addColorStop(0, '#fffdf8'); grad.addColorStop(1, '#f6efe0'); }
+  if (D){ grad.addColorStop(0, D.top); grad.addColorStop(1, D.bot); }
+  else if (isCat){ grad.addColorStop(0, '#fde39a'); grad.addColorStop(1, '#f2c254'); } else { grad.addColorStop(0, '#fffdf8'); grad.addColorStop(1, '#f6efe0'); }
   c.fillStyle = grad; c.beginPath(); c.roundRect(inset + 5, inset + 5, S - (inset + 5) * 2, S - (inset + 5) * 2, rr - 5); c.fill();
+  if (D) duoMark(c, duo, D, inset);
   c.textAlign = 'center'; c.textBaseline = 'middle';
   if (pic){ drawEmoji(c, tile.emoji, S); if (V.labelPx) V.labelPx[tile.id] = EMOJI.big; return; }   // нет эмодзи в canvas — пишем имя картинки
   const fontOf = (sz) => '900 ' + sz + 'px Nunito, "Arial Rounded MT Bold", "Trebuchet MS", sans-serif';
@@ -3214,7 +3412,7 @@ function drawLabel(c, tile){
   const lines = fit.lines, size = fit.size;
   if (V.labelPx) V.labelPx[tile.id] = size;
   c.font = fontOf(size);
-  c.fillStyle = isCat ? '#4a2a0e' : '#3a2a20';
+  c.fillStyle = tile.hiddenTheme ? '#5652c8' : isCat ? '#4a2a0e' : '#3a2a20';   // скрытая тема (лаборатория) — «???» сиреневым
   const lh = size * U.LABEL_LH, y0 = S / 2 - (lines.length - 1) * lh / 2 + (isCat ? -10 - zone / 2 : 3);
   lines.forEach((l, k) => c.fillText(l, S / 2, y0 + k * lh));
   if (isCat){            // у категории — подчёркивание-ленточка: признак не только цветом (§9)
@@ -3226,6 +3424,14 @@ function drawLabel(c, tile){
       else { c.beginPath(); c.arc(S / 2, cy, px * 0.4, 0, Math.PI * 2); c.fillStyle = ic.dot; c.fill(); c.lineWidth = 5; c.strokeStyle = 'rgba(74,42,14,.55)'; c.stroke(); }
     }
   }
+}
+// Метка стороны двустороннего на наклейке 256×256: A — треугольник в левом верхнем углу; B — кружок в правом верхнем и пунктирная рамка.
+function duoMark(c, side, D, inset){
+  const S = 256, a = inset + 12, m = UI_CFG.DUO_MARK_PX;
+  c.fillStyle = D.mark; c.strokeStyle = D.mark;
+  if (side === 'A'){ c.beginPath(); c.moveTo(a, a); c.lineTo(a + m, a); c.lineTo(a, a + m); c.closePath(); c.fill(); return; }
+  c.beginPath(); c.arc(S - a - m * 0.42, a + m * 0.42, m * 0.42, 0, Math.PI * 2); c.fill();
+  c.lineWidth = 5; c.setLineDash([14, 10]); c.beginPath(); c.roundRect(inset + 14, inset + 14, S - (inset + 14) * 2, S - (inset + 14) * 2, 22); c.stroke(); c.setLineDash([]);
 }
 // Значок признака у кубика-категории (Picto): { dot } | эмодзи | null (у Word признаков нет).
 function traitIcon(tile){ return GAME.traits && tile && tile.kind === 'cat' ? GAME.traits.icon(tile.key) : null; }
@@ -3425,11 +3631,61 @@ function faceOrient(f, k){
 // Грань k — верхняя (1) / нижняя (−1) в координатах вида или боковая (0).
 const faceSideD = (k) => mulMV(V.preM, DIRS[k])[1];
 
+// Пул наклеек (версия 12, оптимизация — PRT-26, Андрей 29.11: «проверь оптимизацию игры»). Наклейка — рисование 256×256 и getImageData,
+// ~4 мс процессора слабого телефона (троттлинг ×4) на кубик: 64 кубика — одна задача ~250 мс в buildScene на NEXT и при загрузке игрока с
+// сейвом на 150-м. Пул: наклейки уровня L по ключу «сторона + id + подпись + режим эмодзи» (как их нарисует drawLabel). Заготовка частями в
+// простое (texPrep): пока на экране карточка победы — для следующего уровня, при загрузке — для уровня из сейва; после clearScene наклейки
+// того же уровня возвращаются в пул (RESTART после проигрыша не рисует их заново). buildScene берёт из пула, недостающие рисует как раньше,
+// остальное освобождает (texDrop) — в памяти не больше одного уровня наклеек сверх сцены. Картинка та же: тот же drawLabel → canvasTex.
+const TEXP = { pools: new Map(), job: null };
+const texSig = (d) => (d.label || '') + '|' + (d.hiddenTheme ? 1 : 0) + '|' + (d.emoji || '') + '|' + EMOJI.mode + (EMOJI_OWN.on ? '+' : '');
+function texDraw(d){
+  const keep = V.labelPx; V.labelPx = [];        // drawLabel пишет размер подписи (QA, ux6) — в запись пула, а не в сцену
+  const tex = canvasTex(c => drawLabel(c, d)), px = V.labelPx[d.id];
+  V.labelPx = keep; return { tex, px };
+}
+// Наклейка стороны A (B — второе слово двустороннего) кубика t уровня L: из пула или нарисовать. → { tex, key, px }
+function texTake(L, t, B){
+  const d = B ? L.tiles[t.twin] : dispTile(L, t), key = (B ? 'b' : 'a') + t.id + '|' + texSig(d), pool = TEXP.pools.get(L), e = pool && pool.get(key);
+  if (e){ pool.delete(key); if (V.labelPx && e.px !== undefined) V.labelPx[d.id] = e.px; return { tex: e.tex, key, px: e.px }; }
+  const r = canvasTex(c => drawLabel(c, d));
+  return { tex: r, key, px: V.labelPx ? V.labelPx[d.id] : undefined };
+}
+function texPut(L, key, tex, px){
+  if (!L || !key){ tex.dispose(); return; }
+  let pool = TEXP.pools.get(L); if (!pool){ pool = new Map(); TEXP.pools.set(L, pool); }
+  const old = pool.get(key); if (old && old.tex !== tex) old.tex.dispose();
+  pool.set(key, { tex, px });
+}
+function texDrop(){ for (const pool of TEXP.pools.values()) for (const e of pool.values()) e.tex.dispose(); TEXP.pools.clear(); }
+// Заготовить наклейки уровня L частями по budget мс (в простое: requestIdleCallback, без него — setTimeout); текстура сразу уходит в видеокарту
+// (initTexture), чтобы первый кадр уровня её не грузил. Новая заготовка или buildScene прерывают прежнюю. → Promise (готово / прервано).
+function texPrep(L, why, budget){
+  if (!V.ok || !L || L === V.sceneL) return Promise.resolve(false);
+  const list = []; L.tiles.forEach(t => { if (t.host >= 0 || (t.part | 0)) return; list.push([t, false]); if (t.twin >= 0) list.push([t, true]); });
+  const job = TEXP.job = { L, i: 0, made: 0, t0: now() }; let pool = TEXP.pools.get(L); if (!pool){ pool = new Map(); TEXP.pools.set(L, pool); }
+  return new Promise(res => {
+    const step = (dl) => {
+      if (TEXP.job !== job){ res(false); return; }
+      // кусок — не дольше 12 мс (простой requestIdleCallback бывает до 50 мс: кусок с наклейкой сверх него стал бы длинной задачей)
+      const t1 = now(), lim = dl && dl.timeRemaining ? Math.min(12, dl.timeRemaining() - 1) : (budget || 6), left = () => now() - t1 < lim;
+      do {
+        const [t, B] = list[job.i++], d = B ? L.tiles[t.twin] : dispTile(L, t, {}), key = (B ? 'b' : 'a') + t.id + '|' + texSig(d);
+        if (!pool.has(key)){ const r = texDraw(d); try { V.renderer.initTexture(r.tex); } catch (e) {} pool.set(key, r); job.made++; }
+      } while (job.i < list.length && left());
+      if (job.i < list.length){ later(); return; }
+      TEXP.job = null; log('event', 'tex.prep', why + ' level=' + (L.li + 1) + ' made=' + job.made + ' ms=' + Math.round(now() - job.t0)); res(true);
+    };
+    const later = () => budget ? setTimeout(step, 0) : window.requestIdleCallback ? requestIdleCallback(step, { timeout: 400 }) : setTimeout(step, 30);
+    later();
+  });
+}
 function clearScene(){
   stickFadeEnd();
   for (const m of V.meshes) if (m) fadeDispose(m.mat);
   if (V.matMyst) fadeDispose(V.matMyst);
-  for (const m of V.meshes) if (m){ V.root.remove(m.g); m.tex.dispose(); m.mat.dispose(); if (m.ice && m.ice.material !== V.matIce && m.ice.material !== V.matIceGold) m.ice.material.dispose(); }
+  for (const m of V.meshes) if (m){ V.root.remove(m.g); texPut(V.sceneL, m.texKey, m.tex, m.px); m.mat.dispose(); if (m.ice && m.ice.material !== V.matIce && m.ice.material !== V.matIceGold) m.ice.material.dispose();
+    if (m.duo){ fadeDispose(m.duo.matB); texPut(V.sceneL, m.duo.texBKey, m.duo.texB, m.duo.pxB); m.duo.matB.dispose(); } }
   for (const c of V.crateMeshes) if (c) V.root.remove(c.g);
   for (const d of V.debris) V.root.remove(d.m);
   if (V.matMyst){ V.matMyst.map.dispose(); V.matMyst.dispose(); V.matMyst = null; }
@@ -3441,18 +3697,25 @@ function clearScene(){
   V.chains = []; V.chainFx = [];
   V.meshes = []; V.crateMeshes = []; V.debris = []; V.pick = []; V.hint = null; V.labelPx = [];
 }
+// Лаборатория (PRT-26, 29.11): у босса на сцене — только стоящая фигура (V.part = s.stage; вторую собирает partSwap); второе слово
+// двустороннего меша не имеет — у клетки грани стороны A с его наклейкой (mat), стороны B — со вторым словом (duo.matB).
+function sceneTiles(L){ return L.tiles.filter(t => !(t.host >= 0) && (t.part | 0) === V.part); }
+function sceneCrates(L){ return L.crates.filter(c => (c.part | 0) === V.part); }
 function buildScene(L){
   if (!V.ok) return;
   clearScene();
+  TEXP.job = null; V.sceneL = L;                 // заготовка наклеек прерывается: что готово — берётся из пула, остальное рисуется здесь
+  V.part = L.boss && G.s && G.s.L === L ? G.s.stage : 0;
+  const TL = sceneTiles(L), CL = sceneCrates(L);
   const xs = [], ys = [], zs = [];
-  [...L.tiles, ...L.crates].forEach(p => { xs.push(p.x); ys.push(p.y); zs.push(p.z); });
+  [...TL, ...CL].forEach(p => { xs.push(p.x); ys.push(p.y); zs.push(p.z); });
   const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
   V.center = new THREE.Vector3(cx, cy, cz);
   // решение 5: широкая фигура — стоя (поворот вида, ядро не меняется); стартовый ракурс — по фигуре уже стоя
-  const P0 = [...L.tiles, ...L.crates].map(p => [p.x - cx, p.y - cy, p.z - cz]), up = uprightTurn(P0, UI_CFG.UPRIGHT_ASPECT);
+  const P0 = [...TL, ...CL].map(p => [p.x - cx, p.y - cy, p.z - cz]), up = uprightTurn(P0, UI_CFG.UPRIGHT_ASPECT);
   let sv = startView(P0.map(p => mulMV(up.M, p))); const MT = transposeM(up.M);
   if (L.spec && L.spec.deep && !sv.flat){   // глубокий уровень: стартовый ракурс, где видны все открытые категории
-    const cats = L.tiles.filter(t => t.kind === 'cat' && !t.ice && L.nbr[t.id].some(o => !o))
+    const cats = TL.filter(t => t.kind === 'cat' && !t.ice && L.nbr[t.id].some(o => !o))
       .map(t => DIRS.filter((d, k) => !L.nbr[t.id][k]).map(d => mulMV(up.M, d)));
     const dv = deepStartView(cats);
     sv = Object.assign({}, sv, { yaw: dv.yaw, pitch: dv.pitch });
@@ -3467,14 +3730,16 @@ function buildScene(L){
   if (up.turns) log('event', 'upright', 'axis=' + 'xyz'[up.axis] + ' turns=' + up.turns + ' aspect=' + up.aspect0.toFixed(2) + '→' + up.aspect1.toFixed(2));
   let R = 0;
   // грань «?» — одна на уровень, тем же путём, что обычные (canvasTex → DataTexture); рисуется после загрузки шрифтов
-  if (L.tiles.some(t => t.mystery)) V.matMyst = new THREE.MeshStandardMaterial({ map: canvasTex(drawMystery), roughness: 0.6, alphaTest: 0.5 });
-  L.tiles.forEach(t => {
+  if (TL.some(t => t.mystery)) V.matMyst = new THREE.MeshStandardMaterial({ map: canvasTex(drawMystery), roughness: 0.6, alphaTest: 0.5 });
+  TL.forEach(t => {
     const g = new THREE.Group(), body = new THREE.Mesh(V.geoBody, t.kind === 'cat' ? V.matCat : V.matWord);
-    const tex = canvasTex(c => drawLabel(c, t)), mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, alphaTest: 0.5 });
+    const ta = texTake(L, t, false), tex = ta.tex, mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, alphaTest: 0.5 });
     body.userData.tile = t.id; g.add(body);
     const half = (CFG.CUBE - CFG.GAP) / 2 + 0.004;
     const myst = !!(t.mystery && V.matMyst), faces = [];
-    DIRS.forEach((d, k) => { const f = new THREE.Mesh(V.geoFace, myst ? V.matMyst : mat); faceOrient(f, k);
+    let duo = null;
+    if (t.twin >= 0){ const tb = texTake(L, t, true), texB = tb.tex; duo = { a: t.id, b: t.twin, matA: mat, texB, texBKey: tb.key, pxB: tb.px, matB: new THREE.MeshStandardMaterial({ map: texB, roughness: 0.6, alphaTest: 0.5 }) }; }
+    DIRS.forEach((d, k) => { const f = new THREE.Mesh(V.geoFace, myst ? V.matMyst : duo && CFG.DUO_B.includes(k) ? duo.matB : mat); faceOrient(f, k);
       f.position.set(DIRS[k][0] * half, DIRS[k][1] * half, DIRS[k][2] * half); f.userData.tile = t.id; f.userData.dir = k; g.add(f); V.pick.push(f); faces.push(f); });
     V.pick.push(body);
     let ice = null;
@@ -3483,9 +3748,10 @@ function buildScene(L){
     R = Math.max(R, g.position.length());
     g.scale.setScalar(0.001);
     V.root.add(g);
-    V.meshes[t.id] = { g, body, tex, mat, ice, faces, myst, home: g.position.clone(), born: 0, gone: 0 };   // born — entryBorn
+    V.meshes[t.id] = { g, body, tex, texKey: ta.key, px: ta.px, mat, ice, faces, myst, duo, home: g.position.clone(), born: 0, gone: 0 };   // born — entryBorn; texKey — ключ пула наклеек
   });
-  L.crates.forEach(c => {
+  texDrop();                                     // наклейки, не взятые уровнем (прошлый уровень, другие подписи), — освободить
+  CL.forEach(c => {
     const g = new THREE.Mesh(V.geoCrate, c.chest ? (c.chest === 2 ? V.matChestG : V.matChest) : V.matCrate);
     g.position.set(c.x - cx, c.y - cy, c.z - cz); g.userData.crate = c.id; g.scale.setScalar(0.001);
     R = Math.max(R, g.position.length());
@@ -3495,9 +3761,9 @@ function buildScene(L){
   V.R = R + 0.75;
   V.yaw = V.yaw0 = sv.yaw; V.pitch = V.pitch0 = sv.pitch; V.spin = null; V.zoom = 1;   // плоская фигура (якорь, сердце) — почти анфас (startView)
   V.points = [...V.meshes.filter(Boolean).map(m => m.home), ...V.crateMeshes.filter(Boolean).map(c => c.home)];
-  V.occ = new Map(); L.tiles.forEach(t => V.occ.set(pkey(t.x, t.y, t.z), { t: 'tile', i: t.id })); L.crates.forEach(c => V.occ.set(pkey(c.x, c.y, c.z), { t: 'crate', i: c.id }));
+  V.occ = new Map(); TL.forEach(t => V.occ.set(pkey(t.x, t.y, t.z), { t: 'tile', i: t.id })); CL.forEach(c => V.occ.set(pkey(c.x, c.y, c.z), { t: 'crate', i: c.id }));
   V.tween = null; V.press = null;
-  L.tiles.forEach(t => { if (t.chain > t.id) buildChain(t.id, t.chain); });
+  TL.forEach(t => { if (t.chain > t.id) buildChain(t.id, t.chain); });
   entryBorn(now());                                // звук intro — на входе в игру (gameIn): за меню и карточкой его не слышно
   fitCamera();
   warmUp();
@@ -3665,16 +3931,55 @@ function loseFx(t){
   return { dx: f < 0 || REDUCED ? 0 : Math.sin(t / 30) * U.LOSE_SHAKE_M * (1 - f / rest), red: f >= 0 && (f < F || (f >= 2 * F && f < 3 * F)), hide: f < 0 && !!b.chip };
 }
 
-// Экранная позиция кубика в координатах #frame.
+// --- лаборатория геймплея (PRT-26, 29.11): двусторонний кубик. Меш — один на клетку (V.meshes[клетка]); второе слово (tile.host) — тот
+// же меш. Пока на кубике оба слова, точка элемента на экране — центр его лучшей открытой грани своей стороны (рука, кольцо Hint, луч
+// видимости попадают в нужную сторону); pickAt по грани (или точке корпуса) отдаёт элемент стороны. ---
+function cellId(id){ const t = G.s && id >= 0 && G.s.L.tiles[id]; return t && t.host >= 0 ? t.host : id; }
+function cellAlive(id){ return !!G.s && id >= 0 && cellOn(G.s, cellId(id)); }
+// Грани стороны элемента id, пока второе слово на кубике (иначе null — кубик целиком одно слово).
+function duoDirs(id){ if (!G.s || !G.s.L.duoN || duoOther(G.s, id) < 0) return null; return G.s.L.tiles[id].host >= 0 ? CFG.DUO_B : CFG.DUO_A; }
+// Открытая грань стороны, больше всего смотрящая на камеру (−1 — открытых нет).
+function duoFace(id){
+  const dirs = duoDirs(id); if (!dirs) return -1;
+  const nb = G.s.L.nbr[cellId(id)], open = dirs.filter(k => { const o = nb[k]; return !o || (o.t === 'tile' ? !cellOn(G.s, o.i) : !G.s.crate[o.i]); });
+  let best = -1, bz = -Infinity; for (const k of open){ const z = viewZ(DIRS[k], V.yaw, V.pitch); if (z > bz){ bz = z; best = k; } }
+  return best;
+}
+// Экранная позиция кубика в координатах #frame (у стороны двустороннего — центр её лучшей грани).
 function tileScreen(id){
-  const m = V.meshes[id], fr = $('frame').getBoundingClientRect(), gr = $('game').getBoundingClientRect();
+  const m = V.meshes[cellId(id)], fr = $('frame').getBoundingClientRect(), gr = $('game').getBoundingClientRect();
   if (!m || !V.ok) return { x: gr.left - fr.left + gr.width / 2, y: gr.top - fr.top + gr.height / 2, s: 60 };
   V.root.updateMatrixWorld(true);
-  const p = new THREE.Vector3().setFromMatrixPosition(m.g.matrixWorld), q = p.clone().project(V.cam);
+  const p = new THREE.Vector3().setFromMatrixPosition(m.g.matrixWorld), q = p.clone(), k = m.duo ? duoFace(id) : -1;
+  if (k >= 0){ const f = m.faces[k]; q.setFromMatrixPosition(f.matrixWorld); }
+  q.project(V.cam);
   const d = V.cam.position.distanceTo(p), px = (gr.height / 2) / Math.tan(CFG.FOV * Math.PI / 360) / d;
-  return { x: gr.left - fr.left + (q.x + 1) / 2 * gr.width, y: gr.top - fr.top + (1 - q.y) / 2 * gr.height, s: px * 0.9 };
+  return { x: gr.left - fr.left + (q.x + 1) / 2 * gr.width, y: gr.top - fr.top + (1 - q.y) / 2 * gr.height, s: px * 0.9 * (k >= 0 ? UI_CFG.DUO_FACE_S : 1) };
 }
-function popTile(id, delay){ const m = V.meshes[id]; if (m && !m.gone) m.gone = now() + (delay || 0); }
+// Кубик уходит с поля; у двустороннего, на котором осталось второе слово, — переворот (duoFlip) вместо исчезновения.
+function popTile(id, delay){
+  const m = V.meshes[cellId(id)]; if (!m || m.gone) return;
+  if (m.duo && G.s && cellOn(G.s, cellId(id))){ duoFlip(m, cellId(id), delay); return; }
+  m.gone = now() + (delay || 0);
+}
+// Переворот двустороннего: через delay кубик за DUO_FLIP_MS поворачивается на 180° вокруг вертикали вида; грани, ушедшие от камеры,
+// сразу получают наклейку оставшегося слова, на середине — все (tickFlip). Звук flip, журнал fx flip.
+function duoFlip(m, id, delay){
+  if (m.flip && !m.flipDone) return;
+  const keep = G.s.alive[m.duo.a] ? m.duo.a : m.duo.b;
+  m.duo.keep = keep; m.duo.keepMat = keep === m.duo.a ? m.duo.matA : m.duo.matB;
+  m.flip = now() + (delay || 0); m.flipDone = false; m.flipOn = false;
+  Sfx.play('flip', undefined, delay || 0);
+}
+function tickFlip(m, id, t){
+  if (t < m.flip) return;
+  if (!m.flipOn){ m.flipOn = true; log('fx.start', 'flip', 'tile=' + id + ' keep=' + m.duo.keep + ' ' + G.s.L.tiles[m.duo.keep].label); }
+  const k = Math.min(1, (t - m.flip) / (UI_CFG.DUO_FLIP_MS / G.timeScale)), to = m.duo.keepMat;
+  m.revA = Math.PI * easeInOut(k); m.g.quaternion.setFromAxisAngle(V.upAx, m.revA);
+  _q.copy(V.root.quaternion).multiply(m.g.quaternion);
+  for (const f of m.faces) if (f.material !== to){ const d = DIRS[f.userData.dir]; if (k >= 0.5 || _nrm.set(d[0], d[1], d[2]).applyQuaternion(_q).z < -0.15){ f.material = to; if (faceSideD(f.userData.dir) !== 0) f.rotateZ(Math.PI); } }
+  if (k >= 1){ m.flipDone = true; m.revA = 0; m.g.quaternion.identity(); m.mat = to; for (const f of m.faces){ f.material = to; faceOrient(f, f.userData.dir); } log('fx.end', 'flip', 'tile=' + id); }
+}
 // Примерить ракурс: корень на (yaw, pitch), fn(), вернуть как было (лучи pickAt идут по матрицам корня).
 function viewAt(yaw, pitch, fn){
   const q0 = V.root.quaternion.clone(), p0 = V.root.position.clone();
@@ -3693,10 +3998,10 @@ function viewZ(v, yaw, pitch){ return _fv.set(v[0], v[1], v[2]).applyQuaternion(
 // Берётся первый, где грань смотрит на камеру и кубик виден; нет такого — где кубик виден лучше (больше из 9 точек).
 // → true, если поворот начат.
 function focusTile(id){
-  if (!V.ok || !G.s || !V.meshes[id]) return false;
-  const U = UI_CFG, t = G.s.L.tiles[id];
-  const blocked = (x, y, z) => { const o = V.occ.get(pkey(x, y, z)); return !!o && (o.t === 'tile' ? (o.i !== id && G.s.alive[o.i]) : G.s.crate[o.i]); };
-  const faces = DIRS.filter(d => { for (let k = 1; k <= CFG.FOCUS_RAY; k++) if (blocked(t.x + d[0] * k, t.y + d[1] * k, t.z + d[2] * k)) return false; return true; });
+  if (!V.ok || !G.s || !V.meshes[cellId(id)]) return false;
+  const U = UI_CFG, t = G.s.L.tiles[id], own = cellId(id), side = duoDirs(id);   // двусторонний — только грани своей стороны
+  const blocked = (x, y, z) => { const o = V.occ.get(pkey(x, y, z)); return !!o && (o.t === 'tile' ? (o.i !== own && cellOn(G.s, o.i)) : G.s.crate[o.i]); };
+  const faces = DIRS.filter((d, j) => { if (side && !side.includes(j)) return false; for (let k = 1; k <= CFG.FOCUS_RAY; k++) if (blocked(t.x + d[0] * k, t.y + d[1] * k, t.z + d[2] * k)) return false; return true; });
   if (!faces.length) return false;
   const zNow = Math.max(...faces.map(d => viewZ(d, V.yaw, V.pitch)));
   if (zNow >= U.FOCUS_FACING && isTileVisible(id)) return false;
@@ -3723,13 +4028,13 @@ function focusTile(id){
 }
 // В какую сторону крутить yaw, чтобы кубик id шёл к камере: +1 / −1 (для свайпа руки и доворота подмигивания).
 function turnDir(id){
-  const m = V.meshes[id], a = UI_CFG.WINK_NUDGE_RAD; if (!V.ok || !m) return 1;
+  const m = V.meshes[cellId(id)], a = UI_CFG.WINK_NUDGE_RAD; if (!V.ok || !m) return 1;
   const h = [m.home.x, m.home.y, m.home.z];
   return viewZ(h, V.yaw + a, V.pitch) >= viewZ(h, V.yaw - a, V.pitch) ? 1 : -1;
 }
 // Подмигивание без видимых годных кубиков (F3.5): фигура за WINK_NUDGE_MS доворачивается на WINK_NUDGE_RAD к цели.
 function nudgeToward(id){
-  if (!V.ok || !V.meshes[id]) return false;
+  if (!V.ok || !V.meshes[cellId(id)]) return false;
   const U = UI_CFG, dir = turnDir(id);
   V.spin = null; V.tween = { t: now(), y0: V.yaw, p0: V.pitch, y1: V.yaw + dir * U.WINK_NUDGE_RAD, p1: V.pitch, ms: U.WINK_NUDGE_MS, name: 'nudge' };
   log('fx.start', 'nudge', 'tile=' + id + ' dir=' + dir);
@@ -3747,7 +4052,7 @@ function camReturn(){
 // Сколько из девяти экранных точек кубика (центр и ±0,3 размера) попадают лучом в него же, а не в соседа и не мимо поля:
 // 0 — не виден, 1 — видна хоть кромка, 9 — смотрит на камеру целиком. Без 3D — 9. need — остановиться, набрав столько.
 function tileSeen(id, need){
-  if (!V.ok || !V.meshes[id]) return 9;
+  if (!V.ok || !V.meshes[cellId(id)]) return 9;
   const p = tileScreen(id), d = p.s * 0.3, offs = [0, -d, d];
   let n = 0;
   for (const dx of offs) for (const dy of offs) if (rayHits(id, p.x + dx, p.y + dy) && ++n >= (need || 9)) return n;
@@ -3769,7 +4074,7 @@ function tileVisible(id, need){ need = need || 1; return tileSeen(id, need) >= n
 // Кубик виден под рукой (T3.2): лучи в центр его проекции и в кончик пальца руки (handPoint: центр + tipOffset) попадают
 // в него же — тап по руке придётся в цель.
 function isTileVisible(id){
-  if (!V.ok || !V.meshes[id]) return true;
+  if (!V.ok || !V.meshes[cellId(id)]) return true;
   const q = tileScreen(id), o = tipOffset(id);
   return rayHits(id, q.x, q.y) && rayHits(id, q.x + q.s * o[0], q.y + q.s * o[1]);
 }
@@ -3848,7 +4153,7 @@ function stickFadeEnd(){
 function camFit(){
   if (!V.ok || !G.s || G.s.lost || isWin(G.s)) return;
   const U = UI_CFG, live = [];
-  V.meshes.forEach((m, id) => { if (m && G.s.alive[id]) live.push(m.home); });
+  V.meshes.forEach((m, id) => { if (m && cellOn(G.s, id)) live.push(m.home); });   // у двустороннего клетка жива, пока на ней хоть одно слово
   V.crateMeshes.forEach((c, id) => { if (c && G.s.crate[id]) live.push(c.home); });
   if (!live.length) return;
   const lo = new THREE.Vector3(Infinity, Infinity, Infinity), hi = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
@@ -4043,6 +4348,7 @@ function updateScene(){
   V.matMystBodyDim.color.copy(V.matMystBody.color).multiplyScalar(dv); V.matCrate.color.setScalar(dv);
   V.meshes.forEach((m, id) => {
     if (m && m.reveal && !m.revealDone) tickReveal(m, id, t);
+    if (m && m.flip && !m.flipDone) tickFlip(m, id, t);   // двусторонний (лаборатория): переворот ко второму слову
     if (!m || !m.g.visible) return;
     if (m.ice && m.thaw && t >= m.thaw){               // таяние (thawFx): вспышка-трещина, потом раздувается и гаснет
       if (!m.thawOn){ m.thawOn = true; log('fx.start', 'thaw', 'tile=' + id); }
@@ -4070,7 +4376,7 @@ function updateScene(){
     const fall = b <= 0 || b >= 1 ? 0 : CFG.DROP_H * Math.pow(1 - b, 3);
     // подсветка (setHint): Hint, ревайв, шаги с рукой — мятный корпус, свечение наклейки и пульс (U13, F3.4); подмигивание —
     // два подскока с рамкой на половине яркости (F3.5)
-    const H = V.hint, hk = H && H.id === id && t < H.until ? (t - H.t) * G.timeScale : -1;
+    const H = V.hint, hk = H && cellId(H.id) === id && t < H.until ? (t - H.t) * G.timeScale : -1;   // у двустороннего — подсказка на любой его стороне
     let glow = '';
     if (hk >= 0){
       if (H.kind === 'wink'){ const w = winkScale(hk % (U.WINK_MS + U.WINK_GAP_MS)); if (w > 1){ s *= REDUCED ? 1 : w; glow = 'soft'; } }
@@ -4078,7 +4384,7 @@ function updateScene(){
     }
     const P = V.pulse, pk = P && t < P.until && P.ids.has(id) ? (t - P.t) * G.timeScale : -1;   // пульс механики (T3.10)
     if (pk >= 0 && !glow){ if (!REDUCED) s *= hintScale(pk); glow = 'soft'; }
-    if (V.press && V.press.id === id) s *= 1 - (1 - CFG.PRESS_SCALE) * Math.min(1, (t - V.press.t) / 70);
+    if (V.press && cellId(V.press.id) === id) s *= 1 - (1 - CFG.PRESS_SCALE) * Math.min(1, (t - V.press.t) / 70);
     const dimmed = dk > 0 && id !== V.dimId, cat = G.s && G.s.L.tiles[id].kind === 'cat', core = V.deepLook && G.s && deepCull(m, id, t);
     m.body.material = glow === 'hint' ? V.matHint : glow === 'soft' ? V.matHintSoft
       : core ? (dimmed ? V.matWordDim : V.matWord)
@@ -4090,11 +4396,12 @@ function updateScene(){
       m.g.position.addScaledVector(V.fwdAx, S * Math.sin(t / 11)); m.g.position.x += S * Math.cos(t / 13);
     }
     let red = false;
-    if (G.s && G.s.lost && G.s.lostTile === id){ const f = loseFx(t); m.g.position.x += f.dx; red = f.red; if (f.hide) s = 0.001; }
+    if (G.s && G.s.lost && cellId(G.s.lostTile) === id){ const f = loseFx(t); m.g.position.x += f.dx; red = f.red; if (f.hide) s = 0.001; }
     if (red) m.body.material = V.matLose;
     const em = red ? 'red' : glow;                   // наклейка: краснеет вместе с корпусом, светится мятой у подсказки
-    if (em !== (m.em || '')){ m.em = em; const E = { red: [0xff3020, 0.45], hint: [0x22e0a8, U.HINT_STICKER_GLOW], soft: [0x22e0a8, U.HINT_STICKER_GLOW / 2], '': [0x000000, 1] }[em]; m.mat.emissive.setHex(E[0]); m.mat.emissiveIntensity = E[1]; }
-    const cv = dimmed && !glow ? dv : 1; if (cv !== m.dimV){ m.dimV = cv; m.mat.color.setScalar(cv); }
+    if (m.duo) duoGlow(m, em, hk >= 0 ? H.id : -1);   // двусторонний: свечение подсказки — только на её стороне
+    else if (em !== (m.em || '')){ m.em = em; const E = { red: [0xff3020, 0.45], hint: [0x22e0a8, U.HINT_STICKER_GLOW], soft: [0x22e0a8, U.HINT_STICKER_GLOW / 2], '': [0x000000, 1] }[em]; m.mat.emissive.setHex(E[0]); m.mat.emissiveIntensity = E[1]; }
+    const cv = dimmed && !glow ? dv : 1; if (cv !== m.dimV){ m.dimV = cv; m.mat.color.setScalar(cv); if (m.duo){ m.duo.matA.color.setScalar(cv); m.duo.matB.color.setScalar(cv); } }
     m.g.scale.setScalar(Math.max(0.001, s));
   });
   if (V.pulse && t >= V.pulse.until){ log('fx.end', 'mechPulse'); V.pulse = null; }
@@ -4106,6 +4413,8 @@ function updateScene(){
   V.chainFx = V.chainFx.filter(f => { if (t < f.end) return true; log('fx.end', 'chain', 'a=' + f.a + ' b=' + f.b); return false; });
   V.crateMeshes.forEach(c => {
     if (!c || !c.g.visible) return;
+    if (c.fly){ const k = (t - c.fly) / (UI_CFG.PART_OUT_MS / G.timeScale); if (k >= 1){ c.g.visible = false; return; }   // босс: остаток первой фигуры улетает вверх
+      c.g.position.copy(c.home).addScaledVector(V.upAx, 7 * k * k); c.g.scale.setScalar(Math.max(0.001, 1 - k * k)); return; }
     if (c.gone && c.chest){ const k = (t - c.gone) / (chestFx(0, c.chest === 2).pop / G.timeScale); if (k >= 1){ c.g.visible = false; return; }   // сундук: подскок и исчезновение
       c.g.position.copy(c.home).addScaledVector(V.upAx, 0.35 * Math.sin(Math.PI * Math.min(1, k * 1.4))); c.g.scale.setScalar(k < 0.45 ? 1 + 0.5 * k : 1.22 * (1 - (k - 0.45) / 0.55)); return; }
     if (c.gone){ const k = (t - c.gone) / 160; if (k >= 1){ c.g.visible = false; return; } c.g.scale.setScalar(1 - k); return; }
@@ -4128,9 +4437,18 @@ function updateScene(){
   if (gpuSafe()) glowOff();
   V.renderer.render(V.scene, V.cam);
 }
+// Свечение наклеек двустороннего: em — как у обычного кубика (red / hint / soft / ''); hid — элемент подсказки на этом кубике (−1 — нет):
+// пока на кубике оба слова, светится только сторона hid, иначе — обе.
+function duoGlow(m, em, hid){
+  const side = hid >= 0 && duoDirs(hid) ? (G.s.L.tiles[hid].host >= 0 ? 'B' : 'A') : '', key = em + '/' + side;
+  if (key === m.em) return; m.em = key;
+  const U = UI_CFG, E = { red: [0xff3020, 0.45], hint: [0x22e0a8, U.HINT_STICKER_GLOW], soft: [0x22e0a8, U.HINT_STICKER_GLOW / 2], '': [0x000000, 1] };
+  for (const [mt, sd] of [[m.duo.matA, 'A'], [m.duo.matB, 'B']]){ const e = E[!side || side === sd || em === 'red' ? em : '']; mt.emissive.setHex(e[0]); mt.emissiveIntensity = e[1]; }
+}
 // Слабая видеокарта: свечения граней (emissive подсказки, проигрыша, льда, силуэта финала) гасятся перед каждой отрисовкой; цвет подсветки остаётся.
 function glowOff(){
-  for (const m of V.meshes) if (m){ if (m.mat) m.mat.emissiveIntensity = 0; if (m.body && m.body.material) m.body.material.emissiveIntensity = 0; if (m.ice && m.ice.material) m.ice.material.emissiveIntensity = 0; }
+  for (const m of V.meshes) if (m){ if (m.mat) m.mat.emissiveIntensity = 0; if (m.body && m.body.material) m.body.material.emissiveIntensity = 0; if (m.ice && m.ice.material) m.ice.material.emissiveIntensity = 0;
+    if (m.duo){ m.duo.matA.emissiveIntensity = 0; m.duo.matB.emissiveIntensity = 0; m.em = null; } }
   for (const k of ['matHint', 'matHintSoft', 'matLose', 'matCatIce', 'matIceGold', 'matGhost', 'matGhostCrate']) if (V[k]) V[k].emissiveIntensity = 0;
 }
 // Силуэт финала (задача 17): кубик падает с WIN_SIL_DROP_M за WIN_SIL_DROP_MS (как вход, сверху вниз по виду), потом стоит;
@@ -4166,7 +4484,15 @@ function pickAt(clientX, clientY){
   if (!hits.length) return null;
   const o = hits[0].object;
   if (o.userData.tile === undefined) return { crate: o.userData.crate };
-  const id = o.userData.tile;
+  let id = o.userData.tile;
+  const m = V.meshes[id];
+  if (m && m.duo && G.s){   // двусторонний: элемент стороны, в которую попал луч (грань — по её направлению, корпус — по ближайшей оси точки)
+    const a = G.s.alive[m.duo.a], b = G.s.alive[m.duo.b];
+    if (a && b){ let k = o.userData.dir;
+      if (k === undefined){ const p = m.g.worldToLocal(hits[0].point.clone()), ax = [Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)], i = ax.indexOf(Math.max(...ax)); k = i * 2 + ([p.x, p.y, p.z][i] < 0 ? 1 : 0); }
+      id = CFG.DUO_B.includes(k) ? m.duo.b : m.duo.a; }
+    else id = b ? m.duo.b : m.duo.a;
+  }
   return { tile: id, ice: !!(G.s && G.s.frozen[id]), mystery: !!(G.s && G.s.hidden[id]) };   // ice — кубик под оболочкой, тап по нему не ход; mystery — «?», тап вслепую
 }
 
@@ -4196,11 +4522,34 @@ function traitIconHTML(ic){ return typeof ic === 'string' ? '<i class="ti e">' +
 const GHOST_TICKET = '<svg class="ghost" viewBox="0 0 60 36" aria-hidden="true"><path d="M6 1H54A5 5 0 0 1 59 6V13A5 5 0 0 0 59 23V30A5 5 0 0 1 54 35H6A5 5 0 0 1 1 30V23A5 5 0 0 0 1 13V6A5 5 0 0 1 6 1Z"/></svg>';
 const LOCK_SVG = '<svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z"/></svg>';
 function catTile(L, cat){ return L.tiles.find(t => t.kind === 'cat' && t.cat === cat); }
+// Скрытая тема (лаборатория, PRT-26 29.11): карточка скрытой категории показывает «???», пока имя не открылось (G.themeOpen — открытые за
+// уровень, отмечает renderPanels по themeShown); dispNames — те же «???» в именах категорий для подсказок лотка.
+function dispTile(L, t, open){
+  if (open === undefined) open = G.themeOpen;    // заготовка наклеек следующего уровня (texPrep) — со своими «открытыми» ({})
+  if (!t || t.kind !== 'cat' || !L.hiddenCats || !L.hiddenCats.includes(t.cat) || (open && open[t.cat])) return t;
+  return Object.assign({}, t, { label: '???', hiddenTheme: true });
+}
+function dispNames(L){ return L.hiddenCats ? Object.assign({}, L, { catNames: L.catNames.map((n, k) => themeShown(L, k, null, G.themeOpen) ? n : '???') }) : L; }
+// Босс (лаборатория): первая фигура снята — заставка «Part 2» на PART_MS (ввод закрыт, G.partFx): остаток первой (ящики) улетает вверх
+// за PART_OUT_MS, потом сцена пересобирается по второй фигуре (buildScene → падает, как вход), заголовок — её имя.
+function partSwap(e){
+  const U = UI_CFG, L = G.s.L; e.t0 = now(); e.dur = U.PART_MS / G.timeScale; e.phase = 'fly';
+  G.partFx = { t0: e.t0 }; guideClear('part'); Pointer.hide(null, 'part'); V.hint = null; alarmClear('part');
+  const old = $('partbar'); if (old) old.remove();
+  const b = document.createElement('div'); b.id = 'partbar'; b.className = 'partbar';
+  b.innerHTML = '<b>Part 2</b><span>' + htmlEsc(SHAPE_NAMES[L.spec.boss.shape] || '') + '</span>'; $('frame').appendChild(b);
+  V.crateMeshes.forEach(c => { if (c && c.g.visible && !c.gone) c.fly = now(); });
+  Sfx.play('part'); haptic('complete'); log('fx.start', 'partSwap', 'stage=' + e.st.stage + ' shape=' + L.spec.boss.shape);
+  sceneLater(U.PART_OUT_MS / G.timeScale, () => { if (G.s && G.s.L === L){ buildScene(L); hudTitle(); Sfx.play('intro'); log('event', 'part.in', 'tiles=' + sceneTiles(L).length); } });
+}
+function partEnd(e){ const b = $('partbar'); if (b) b.remove(); G.partFx = null; log('fx.end', 'partSwap'); }
 const FLAME_SVG = '<svg viewBox="0 0 10 13" aria-hidden="true"><path d="M5 0C6 3 9 4.5 9 8a4 4 0 0 1-8 0c0-2 1-3 2-4 0 1.5.6 2.3 1.4 2.6C4 4.6 4.3 2.2 5 0z" fill="#fff3c4"/></svg>';
 function renderPanels(sn){
   if (!G.s) return;
   G.shown = sn;
-  const L = G.s.L;
+  const L = G.s.L, fresh = [];
+  if (L.hiddenCats) sn.slots.forEach((sl, i) => {   // скрытая тема: в слоте собрано THEME_REVEAL слов — имя открывается (один раз за уровень)
+    if (sl && sn.slotOpen[i] && L.hiddenCats.includes(sl.cat) && !G.themeOpen[sl.cat] && themeShown(L, sl.cat, sl, G.themeOpen)){ G.themeOpen[sl.cat] = 1; fresh.push(i); } });
   $('cats').innerHTML = sn.slots.map((sl, i) => {
     if (!sn.slotOpen[i]) return '<div class="slot locked" data-lock-slot="' + i + '">' + LOCK_SVG + '<span class="adtag">▶ AD</span></div>';
     if (!sl) return '<div class="slot empty" data-slot="' + i + '">' + GHOST_TICKET + '</div>';            // пустое — бледный контур билетика (U5)
@@ -4208,16 +4557,20 @@ function renderPanels(sn){
     const last = sl.left === 1 ? '<i class="glow"></i>' : '';                                             // осталось одно слово — мягкое золотое свечение (U10)
     const fire = i === G.streakSlot && G.streak >= UI_CFG.STREAK_FROM                                     // чистая серия: огонёк «×N» (задача 18)
       ? '<b class="streak' + (G.streak !== G.streakDrawn ? ' pop' : '') + '">' + FLAME_SVG + '\u00d7' + G.streak + '</b>' : '';
-    return '<div class="slot card' + (last ? ' last' : '') + '" data-slot="' + i + '">' + last + fire + itemHTML(catTile(L, sl.cat), true) + '<span class="pips">' + pips + '</span></div>';
+    const hid = !themeShown(L, sl.cat, sl, G.themeOpen), qn = hid ? '<b class="qn">' + (CFG.THEME_REVEAL - (sl.total - sl.left)) + '</b>' : '';   // «???» и сколько слов до имени
+    return '<div class="slot card' + (last ? ' last' : '') + (hid ? ' hidden-theme' : '') + (fresh.includes(i) ? ' treveal' : '') + '" data-slot="' + i + '">' + last + fire + qn + itemHTML(dispTile(L, catTile(L, sl.cat)), true) + '<span class="pips">' + pips + '</span></div>';
   }).join('');
+  for (const i of fresh){ const r = relRect(slotEl(i)), sl = sn.slots[i];
+    burst(r.x, r.y, UI_CFG.THEME_SPARKS, ['#ffd23f', '#fde39a', '#ffffff', '#bdbaf8']); Sfx.play('theme'); haptic('complete');
+    log('fx.start', 'themeReveal', 'cat=' + L.catNames[sl.cat] + ' slot=' + i); setTimeout(() => log('fx.end', 'themeReveal'), 700); }
   G.streakDrawn = G.streak;
   let h = '';
   for (let j = 0, J = G.s ? trayMax(G.s) : CFG.BUF_SLOTS + CFG.BUF_BONUS; j < J; j++){   // гнёзд — лоток уровня + рекламное (облегчение до 5 + 1)
     if (j >= sn.bufCap){ h += '<div class="slot locked" data-lock-buf="1">' + LOCK_SVG + '<span class="adtag">▶ AD</span></div>'; continue; }
     const id = sn.buffer[j];
     if (id === undefined){ h += '<div class="slot" data-buf="' + j + '"><i class="ghost-tile"></i></div>'; continue; }   // пустое — бледный контур плитки (U5)
-    const t = L.tiles[id];
-    h += '<div class="slot ' + (t.kind === 'cat' ? 'card' : 'word') + '" data-buf="' + j + '">' + itemHTML(t, false) + '</div>';
+    const t = dispTile(L, L.tiles[id]);
+    h += '<div class="slot ' + (t.kind === 'cat' ? 'card' : 'word') + (t.label === '???' && t.kind === 'cat' ? ' hidden-theme' : '') + '" data-buf="' + j + '">' + itemHTML(t, false) + '</div>';
   }
   // счётчик «Tray 2/4» у лотка (U5): золотой на одном месте, красный — мест нет; последним ребёнком — bufEl(j) не сдвигается
   const tc = trayCount(sn), alarm = trayAlarm(sn), bp = $('bufp');
@@ -4246,7 +4599,7 @@ function trayAlarmEnter(alarm){
   G.alarmSeen[alarm] = 1;
   const turn = !tileVisible(id) && nudgeToward(id);
   setHint(id, 'alarm', U.ALARM_HINT_MS, turn ? U.WINK_NUDGE_MS : 0);
-  toast((alarm === 'full' ? 'Tray full! Open ' : 'Tray almost full! Open ') + s.L.tiles[id].label.toUpperCase(), undefined, { top: true, tag: 'alarm' });
+  toast((alarm === 'full' ? 'Tray full! Open ' : 'Tray almost full! Open ') + dispTile(s.L, s.L.tiles[id]).label.toUpperCase(), undefined, { top: true, tag: 'alarm' });
 }
 // Снять контур и тост тревоги (после хода, когда тревога кончилась, при уборке подсказок шага).
 function alarmClear(why){
@@ -4280,25 +4633,27 @@ function pushSteps(steps, stagger, opt){
   const mech = (at) => { for (const st of pend) (st.k === 'thaw' ? thawIce : revealTile)(st.tile, at + lag); pend = []; };
   if (G.s && isWin(G.s)) for (const st of steps) if (st.k === 'collect' || st.k === 'bufCollect') last = st;   // финал: последний полёт — медленнее (F3.8)
   for (const st of steps){
+    if (st.k === 'flip') continue;                  // двусторонний: переворот запускает popTile (кубик остаётся вторым словом)
     if (st.k === 'chain'){ breakChain(st.a, st.b); chainB = st.b; continue; }
     if (st.k === 'crate'){ breakCrate(st.crate); continue; }
     if (st.k === 'chestOpen'){ chestUnlock(st.crate); continue; }
     if (st.k === 'chest'){ chestPop(st); continue; }
     if (st.k === 'thaw' || st.k === 'reveal'){ pend.push(st); continue; }
     const e = { st, phase: 'new', delay: 0, slow: st === last ? UI_CFG.WIN_LAST_FLY : 0, noStreak: !!opt.noStreak };
-    if ((st.k === 'place' || st.k === 'collect' || st.k === 'buffer') && V.meshes[st.tile]){
+    if ((st.k === 'place' || st.k === 'collect' || st.k === 'buffer') && V.meshes[cellId(st.tile)]){
       if (stagger) e.delay = (opt.lead || 0) + (k++) * stagger;
       e.trail = !!opt.trail; e.blind = opt.blind === st.tile;
       if (st.tile === chainB){ e.delay = CFG.CHAIN_DELAY_MS; popTile(st.tile, CFG.CHAIN_DELAY_MS / G.timeScale); }   // напарник по цепи — следом
       e.from = tileScreen(st.tile); startFly(e);
     }
-    if (pend.length){ const m = V.meshes[st.tile]; mech(m && m.gone ? m.gone : now()); }
+    if (pend.length){ const m = V.meshes[cellId(st.tile)]; mech(m && m.gone ? m.gone : now()); }
     G.pipe.push(e);
   }
   mech(now());
   sweepChains();
 }
 function makeChip(tile, w, h){
+  tile = dispTile(G.s.L, tile);                   // скрытая тема — «???»
   const el = document.createElement('div');
   el.className = 'chip ' + (tile.kind === 'cat' ? 'cat' : 'word');
   el.style.width = w + 'px'; el.style.height = h + 'px';
@@ -4323,6 +4678,7 @@ function startFly(e){
 }
 function startEntry(e){
   const st = e.st;
+  if (st.k === 'part'){ partSwap(e); return; }      // босс (лаборатория): вторая фигура
   if (st.k === 'bufToSlot' || st.k === 'bufCollect'){
     const src = bufEl(st.from); e.from = relRect(src); e.from.s = e.from.w; src.classList.add('hidden');
     startFly(e); return;
@@ -4342,6 +4698,7 @@ function startEntry(e){
 }
 function finishEntry(e){
   const st = e.st;
+  if (st.k === 'part'){ partEnd(e); return; }
   if (e.el) e.el.remove();
   const grew = streakNote(st, e.noStreak);          // чистая серия — до перерисовки: огонёк «×N» рисует renderPanels
   renderPanels(st.snap);
@@ -4358,7 +4715,7 @@ function finishEntry(e){
   if (st.k === 'buffer'){
     bufEl(st.j).classList.add('bump'); Sfx.play('buffer'); haptic('buffer');
     if (e.blind) Sfx.play('oops', undefined, UI_CFG.TOK_GAP_MS * 2);   // вслепую ушёл в лоток — мягкое «уп-с» после «тока»
-    const tip = trayTipFor(st.snap, G.s.L, st.tile); onceToast(tip.key, tip.text);   // нет открытой / не подходит / слоты заняты
+    const tip = trayTipFor(st.snap, dispNames(G.s.L), st.tile); onceToast(tip.key, tip.text);   // нет открытой / не подходит / слоты заняты (скрытая тема — «???»)
   }
   if (st.k === 'place' || st.k === 'bufToSlot'){ const r = relRect(slotEl(st.i)); burst(r.x, r.y, 12, ['#fde39a', '#ffffff']); if (e.blind) burst(r.x, r.y, 14, ['#ffd23f', '#ffffff']); traitOpened(G.s.L.tiles[st.tile]); }
   if (st.k === 'complete'){ log('fx.end', 'complete'); camFit(); }   // закрытие прошло — подгонка по живым (U3); шаг open2 — tickTutor, когда лента улетела
@@ -4454,9 +4811,9 @@ function startLoseBeat(e){
   const id = e.st.tile, tile = G.s.L.tiles[id], tr = relRect($('bufp')), b0 = bufEl(0), sl = b0 ? relRect(b0) : { w: 60, h: 52 };
   e.t0 = now(); e.dur = UI_CFG.LOSE_BEAT_MS / G.timeScale; e.phase = 'beat';
   G.loseBeat = { t0: e.t0, id, hit: false, chip: false };
-  if (!REDUCED && V.meshes[id]){
+  if (!REDUCED && V.meshes[cellId(id)]){
     e.from = tileScreen(id); e.to = { x: tr.x, y: tr.y, w: sl.w, h: sl.h };
-    e.el = makeChip(tile, sl.w, sl.h); e.el.style.visibility = 'hidden';
+    e.el = makeChip(dispTile(G.s.L, tile), sl.w, sl.h); e.el.style.visibility = 'hidden';
     if (G.s.hidden[id]){ e.el.className = 'chip myst'; e.el.textContent = '?'; }
     G.loseBeat.chip = true;
   }
@@ -4562,7 +4919,7 @@ function drawFX(){
 // волна на каждый подскок. Центр и размер — tileScreen каждый кадр; prefers-reduced-motion — без волны.
 function drawHintRing(c, t){
   const H = V.hint, U = UI_CFG;
-  if (!H || !H.ring || !G.s || G.screen !== 'game' || t < H.t || t >= H.until || !G.s.alive[H.id] || !V.meshes[H.id]) return;
+  if (!H || !H.ring || !G.s || G.screen !== 'game' || t < H.t || t >= H.until || !G.s.alive[H.id] || !V.meshes[cellId(H.id)]) return;
   const p = tileScreen(H.id), r = p.s * U.HINT_RING_R, ms = (t - H.t) * G.timeScale, waves = [];
   const ring = (rad, a) => {
     c.globalAlpha = a; c.beginPath(); c.arc(p.x, p.y, rad, 0, Math.PI * 2);
@@ -4670,6 +5027,23 @@ const HELP_ROWS = {
 const META_SCREENS = { shop: 1, album: 1, ad: 1 };      // из них CLOSE не возвращает (реклама из магазина возвращает в магазин)
 const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.2l2.9 6.3 6.9.7-5.2 4.6 1.5 6.8L12 17.1l-6.1 3.5 1.5-6.8-5.2-4.6 6.9-.7z"/></svg>';
 const BOOST_NAMES = { hint: 'Hint', magnet: 'Magnet' };
+// --- лаборатория геймплея (PRT-26, 29.11): сборка лаборатории (build-lab.mjs игры) ставит window.WC_LAB — в меню вместо PLAY список пробных
+// уровней LAB_LEVELS (все открыты, режим без сохранения: прогресс линейки не трогается); победа — «BACK TO LAB», проигрыш и QUIT — тоже
+// в список. Обычные сборки (dev и стор) списка не показывают; в сторе LAB_LEVELS вырезаны вместе с блоками DEV. ---
+function labOn(){ try { return !!window.WC_LAB && labLevels().length > 0; } catch (e) { return false; } }
+function labTitle(k){ const sp = labLevels()[k]; return (sp && sp.title) || 'Lab ' + (k + 1); }
+function labMenu(){
+  const rows = labLevels().map((sp, k) => `<button class="labrow${G.labDone && G.labDone[k + 1] ? ' done' : ''}" data-act="lab" data-k="${k}"><b>Lab ${k + 1}</b><span>${htmlEsc(labTitle(k))}</span>${G.labDone && G.labDone[k + 1] ? '<i>\u2713</i>' : ''}</button>`).join('');
+  return `<div class="card-o labmenu"><div class="logo">${GAME.logo.map(c => '<span>' + c + '</span>').join('')}</div>
+      <p class="labsub">Gameplay lab \u00b7 test levels, not the main line</p><div class="lablist">${rows}</div>
+      <button class="btn ghost" data-act="help">How to play</button></div>`;
+}
+function labPlay(k){
+  if (!labLevels()[k]) return;
+  const L = buildLab(k);
+  log('event', 'lab.play', 'lab=' + (k + 1) + ' ' + labTitle(k));
+  startLevel(LAB_LI + k, false, true, L);
+}
 function goto(screen, payload){
   const prev = G.screen;
   if ((screen === 'shop' || screen === 'album') && !META_SCREENS[prev]) G.metaBack = prev;   // CLOSE магазина и альбома — туда, откуда пришли
@@ -4689,7 +5063,8 @@ function goto(screen, payload){
   }   // тост обучения висит до действия — вернуть после паузы
   ov.classList.add('show');
   const lv = G.save.level + 1;
-  if (screen === 'menu') card.innerHTML = `<div class="card-o"><div class="logo">${GAME.logo.map(c => '<span>' + c + '</span>').join('')}</div>
+  if (screen === 'menu' && labOn()) card.innerHTML = labMenu();   // сборка лаборатории: вместо PLAY — список пробных уровней
+  else if (screen === 'menu') card.innerHTML = `<div class="card-o"><div class="logo">${GAME.logo.map(c => '<span>' + c + '</span>').join('')}</div>
       <div class="logo"><span class="c">C</span><span class="c">U</span><span class="c">B</span><span class="c">E</span></div>
       <p style="margin-top:14px">${GAME.tagline}</p>
       <button class="btn" data-act="play">PLAY · LEVEL ${lv}</button>
@@ -4711,11 +5086,11 @@ function goto(screen, payload){
         .map(t => GAME.pics && t.emoji ? '<i class="e">' + t.emoji + '</i>' : '<i class="w">' + t.label.toUpperCase() + '</i>').join('');
       return '<div class="cd"><span>' + (ic ? traitIconHTML(ic) : '') + n.toUpperCase() + '</span><div class="cs' + (GAME.pics ? '' : ' w') + '">' + items + '</div></div>';
     }).join('');
-    const nm = L && SHAPE_NAMES[L.spec.shape], n = G.s ? G.s.li + 1 : lv;
+    const nm = L && (L.boss ? 'Boss' : SHAPE_NAMES[L.spec.shape]), n = G.s ? G.s.li + 1 : lv;   // босс лаборатории — «Boss complete!»
     const title = G.daily ? 'Daily puzzle solved!' : nm ? htmlEsc(nm) + ' complete!' : 'Level ' + (G.built ? '' : n + ' ') + 'complete!';
     // наклейка (задача 20): с наградой мини-силуэт «вклеивается» в альбом — прилетает крупнее и с поворотом, ложится чуть
     // наискось (CSS .wsil.sticker); новая фигура — ярлык «New sticker!». Режим без сохранения — просто силуэт.
-    const R0 = G.reward, sil0 = L ? silhouetteSVG(silhouetteGrid(L.tiles, L.crates, V.preM), UI_CFG.WIN_SIL_PX) : '';
+    const R0 = G.reward, sil0 = L ? silhouetteSVG(silhouetteGrid(sceneTiles(L), sceneCrates(L), V.preM), UI_CFG.WIN_SIL_PX) : '';   // у босса — вторая фигура
     const sil = !R0 || !sil0 || R0.daily ? sil0 : '<div class="wstk">' + sil0.replace('class="wsil"', 'class="wsil sticker"') + (R0.isNew ? '<span class="wnew">New sticker!</span>' : '') + '</div>';
     // награда (задача 19) — одной строкой после чипов: «+N» монет (взлетят в шапку) и звезда Perfect; без неё — пустая звезда
     // с подсказкой, как её получить. Режим без сохранения — без строки.
@@ -4723,12 +5098,13 @@ function goto(screen, payload){
     const R = G.reward, rew = !R ? '' : R.daily ? `<div class="wrew">${R.first ? `<span class="wc"><i class="cn"></i>+${R.coins}</span><span class="wfl">${FLAME_HOT}${R.streak}-day streak</span>`
       : '<span class="wdn">Already solved today \u00B7 no reward</span>'}</div>` : `<div class="wrew"><span class="wc"><i class="cn"></i>+${R.coins}</span>${R.perfect
       ? `<span class="wst on">${STAR_SVG}Perfect!</span>` : `<span class="wst">${STAR_SVG}Win with no help for a star</span>`}</div>`;
-    const sub = G.daily ? dateLabel(G.daily) : nm && !G.built ? 'Level ' + n : '';
+    const sub = G.daily ? dateLabel(G.daily) : G.lab ? 'Lab ' + G.lab + ' \u00b7 ' + htmlEsc(labTitle(G.lab - 1)) : nm && !G.built ? 'Level ' + n : '';
     card.innerHTML = `<div class="card-o win"><div class="whead">${sil}<div class="wtx"><h2>${title}</h2>${sub ? '<p class="wsub">' + sub + '</p>' : ''}</div></div>
       <p class="wcats">Categories found</p><div class="cats-done">${names}</div>${rew}
-      ${G.daily ? '<button class="btn next" data-act="daily-done">DONE</button>' : '<button class="btn next" data-act="next">NEXT LEVEL</button>'}</div>`;
+      ${G.daily ? '<button class="btn next" data-act="daily-done">DONE</button>' : G.lab ? '<button class="btn next" data-act="lab-list">BACK TO LAB</button>' : '<button class="btn next" data-act="next">NEXT LEVEL</button>'}</div>`;
     const K = L ? L.catNames.length : 0;
     G.winCard = { t0: now(), plan: winCardPlan(K), rp: winRewardPlan(K), shown: 0, next: false, rew: !R, coins: !R };
+    if (!G.daily && !G.lab && !G.built){ try { const nl = G.free ? nextPlayable(G.s.li + 1) : G.save.level; texPrep(buildLevel(nl), 'next'); } catch (e) {} }   // наклейки следующего — пока карточка
     const cb = $('clearbar'); if (cb) cb.remove();   // плашка финала своё отыграла — заголовок теперь в карточке
     // карточка — нижним листом, как проигрыш: NEXT LEVEL под большим пальцем, шапка видна; камера финала поднимает силуэт в
     // поле между лотком и верхом карточки (размер без отскока — по #card)
@@ -4832,7 +5208,10 @@ $('card').addEventListener('click', (e) => {
   if (act === 'play'){ const own = G.s && !G.daily && G.s.li === G.save.level; if (own && !isWin(G.s) && !G.s.lost && !G.s.moves && !G.demo) enterGame(); else if (own && !isWin(G.s) && !G.s.lost) goto('game'); else startLevel(G.save.level); }   // за меню мог остаться уровень дня — не он
   else if (act === 'retry'){ const li = G.s ? G.s.li : G.save.level, demo = G.demo, built = G.built; interThen('retry', () => startLevel(li, false, demo, built)); }   // после проигрыша
   else if (act === 'restart'){ log('event', 'level.restart', 'level=' + (G.s ? G.s.li + 1 : 0) + ' moves=' + (G.s ? G.s.moves : 0)); startLevel(G.s ? G.s.li : G.save.level, false, G.demo, G.built); }   // с паузы, отдельно от рестарта после проигрыша
+  else if (act === 'quit' && G.lab){ log('event', 'lab.quit', 'lab=' + G.lab + ' moves=' + (G.s ? G.s.moves : 0)); goto('menu'); }   // лаборатория: выход — в список
   else if (act === 'quit'){ quitMark('quit'); startLevel(G.save.level, true); goto('menu'); }   // выход из уровня: партия сброшена, PLAY начнёт уровень заново
+  else if (act === 'lab') labPlay(+b.dataset.k);
+  else if (act === 'lab-list'){ if (G.s && isWin(G.s)) (G.labDone = G.labDone || {})[G.lab] = 1; goto('menu'); }
   else if (act === 'mech-ok'){ const mk = MECHS[b.dataset.mech] ? b.dataset.mech : 'ice'; if (!G.demo){ G.save.seen[INTRO_SEEN[mk]] = 1; save(); } log('event', 'intro.seen', mk); G.introNow = mk; gameIn(); }
   else if (act === 'next'){ const li = G.free ? nextPlayable(G.s.li + 1) : G.save.level; interThen('next', () => startLevel(li)); }   // открытый через Unlock all — следующий по номеру
   else if (act === 'help') goto('help');
@@ -4922,7 +5301,8 @@ function dailyPlay(force){
 function loseCard(){
   const s = G.s;
   if (!s || !s.lost){ log('event', 'lose.offer', 'kind=none notLost'); return '<div class="card-o lose"><button class="btn" data-act="retry">RESTART LEVEL</button></div>'; }   // #lose без проигрыша — только рестарт
-  const off = reviveOffer(G.save, s), info = loseInfo(s), tile = info.tile >= 0 ? s.L.tiles[info.tile] : null;
+  const off = reviveOffer(G.save, s), info = loseInfo(s), tile = info.tile >= 0 ? dispTile(s.L, s.L.tiles[info.tile]) : null;
+  if (tile) info.label = tile.label.toUpperCase();   // скрытая тема — «???»
   const b0 = bufEl(0), w = b0 ? Math.round(b0.getBoundingClientRect().width) : UI_CFG.TRAY_W0;
   const chip = !tile ? '' : info.hidden ? '<span class="lchip myst">?</span>'
     : '<span class="lchip ' + (tile.kind === 'cat' ? 'cat' : 'word') + '" style="width:' + w + 'px">' + itemHTML(tile, false) + '</span>';
@@ -4939,7 +5319,8 @@ function loseCard(){
     ${tip ? `<p class="ltip">Tip: open a category before tapping its ${GAME.nouns}</p>` : ''}
     ${main}
     ${off.alt ? `<button class="link" data-act="${ACT[off.alt]}">or ▶ open a category slot</button>` : ''}
-    ${off.kind ? '<button class="link muted" data-act="retry">Restart level</button>' : ''}</div>`;
+    ${off.kind ? '<button class="link muted" data-act="retry">Restart level</button>' : ''}
+    ${G.lab ? '<button class="link muted" data-act="lab-list">Back to lab list</button>' : ''}</div>`;
 }
 // Ревайв (решение 2): бесплатный — сразу, иначе через рекламу. Потом обучающая пауза reviveShow.
 function revive(kind, free){
@@ -5050,7 +5431,7 @@ function toastSide(top, need){
   if (!V.ok || !G.s) return top;
   const gr = $('game').getBoundingClientRect(), fr = $('frame').getBoundingClientRect();
   let y0 = Infinity, y1 = -Infinity;
-  V.meshes.forEach((m, id) => { if (!m || !m.g.visible || m.gone || !G.s.alive[id]) return; const p = tileScreen(id); y0 = Math.min(y0, p.y - p.s * 0.6); y1 = Math.max(y1, p.y + p.s * 0.6); });
+  V.meshes.forEach((m, id) => { if (!m || !m.g.visible || m.gone || !cellOn(G.s, id)) return; const p = tileScreen(id); y0 = Math.min(y0, p.y - p.s * 0.6); y1 = Math.max(y1, p.y + p.s * 0.6); });
   if (y0 === Infinity) return top;
   const room = { top: y0 - (gr.top - fr.top), bottom: (gr.bottom - fr.top) - y1 };
   const want = top ? room.top : room.bottom, other = top ? room.bottom : room.top;
@@ -5121,6 +5502,7 @@ function noteFail(){
 }
 function startLevel(li, quiet, demo, built){
   G.built = built || null; G.daily = (built && built.spec.daily) || null;   // уровень дня (задача 22) — готовый уровень с датой
+  G.lab = (built && built.spec.lab) || 0; G.themeOpen = {}; G.partFx = null; { const pb = $('partbar'); if (pb) pb.remove(); }   // лаборатория: номер пробного уровня, открытые скрытые темы, заставка босса
   G.s = built ? newState(built) : createState(li); G.demo = !!demo; G.chestAuto = 0; G.failNoted = false;
   // помощь после проигрышей подряд (assist_after_fails, версия 11): следующая попытка — с +1 местом лотка
   const fr = G.save.failRun, ax = !built && !demo ? assistExtra(fr && fr.li === li ? fr.n : 0, RC.assist) : 0;
@@ -5137,15 +5519,17 @@ function startLevel(li, quiet, demo, built){
   if (!G.demo && !G.free && !G.daily){ G.save.level = li; save(); }
   buildScene(G.s.L);
   renderPanels(snap(G.s));
-  if (G.daily) $('lvcoin').innerHTML = FLAME_HOT; else $('lvcoin').textContent = built ? '—' : li + 1;   // фигура из showShape — без номера, уровень дня — огонёк
-  $('title').textContent = SHAPE_NAMES[G.s.L.spec.shape] || 'Level ' + (li + 1);
+  if (G.daily) $('lvcoin').innerHTML = FLAME_HOT; else $('lvcoin').textContent = G.lab ? G.lab : built ? '—' : li + 1;   // фигура из showShape — без номера, уровень дня — огонёк, лаборатория — её номер
+  hudTitle();
   hudProgress();
   G.alarm = null; G.alarmSeen = {}; G.doneN = 0; G.collected = []; G.ribbons = []; G.ribbonNext = 0; G.lastInput = now();
   G.tutor = li === 0 && !built ? 1 : 0; G.tutorStage = null; G.tutorCollected = false; G.tutorWait = false;
   hudBoosters();
   log('event', 'level.start', 'level=' + (li + 1) + ' tiles=' + G.s.L.tiles.length + ' cats=' + G.s.L.K + ' crates=' + G.s.L.crates.length + ' ice=' + G.s.L.tiles.filter(t => t.ice).length + ' mystery=' + G.s.L.tiles.filter(t => t.mystery).length + ' chains=' + G.s.L.tiles.filter(t => t.chain > t.id).length + (G.demo ? ' demo' : '') + (G.free ? ' free' : '') + (G.daily ? ' daily=' + G.daily : '')
     + (G.s.L.chestN ? ' chest=' + (G.s.L.crates.find(c => c.chest).chest === 2 ? 'gold' : '1') : '') + (LEVEL_SRC && !built ? ' src=' + G.s.L.spec.n : '')
-    + ' tray=' + G.s.bufCap + ' catOpen=' + G.s.slotOpen.filter(Boolean).length);
+    + ' tray=' + G.s.bufCap + ' catOpen=' + G.s.slotOpen.filter(Boolean).length
+    + (G.s.L.hiddenCats ? ' hidden=' + G.s.L.hiddenCats.map(k => G.s.L.catNames[k]).join('|') : '')
+    + (G.lab ? ' lab=' + G.lab + (G.s.L.duoN ? ' duo=' + G.s.L.duoN : '') + (G.s.L.boss ? ' boss=' + G.s.L.partT.join('+') : '') : ''));
   if (!quiet) enterGame();
 }
 // Подсказки обучения — только когда игровой экран виден (за меню они не показываются).
@@ -5157,6 +5541,13 @@ function levelIntro(){
   if (li === 1 && !s0.moves && !G.built) later(firstMoveGuide);                // первый ход уровня 2 — с рукой (T3.2)
   later(() => afterDrop(s0, () => { G.boostReady = s0.L; }));                  // знакомство с бустером (T3.9) — когда фигура упала
   if (s0.L.crates.length) later(() => onceToast('crates', 'Crates break when a neighbor is cleared'));   // первый уровень с ящиками — 2-й (T3.4); разово, через очередь
+  // лаборатория (PRT-26, 29.11): знакомство с двусторонним — рука на нужной стороне и тост; скрытая тема и босс — тост на старте
+  if (s0.L.duoN && s0.L.spec.intro === 'duo') afterDrop(s0, duoIntro);
+  else if (s0.L.duoN) later(() => onceToast('duo', UI_CFG.DUO_INTRO));
+  // скрытая тема (версия 12 — линейка с 45-го): первая встреча в жизни — пульс на «???» и рука на карточке (themeIntro), дальше тост не повторяется
+  if (s0.L.hiddenCats && !G.lab && !G.built && !(G.save.seen && G.save.seen.theme)) afterDrop(s0, themeIntro);
+  else if (s0.L.hiddenCats) later(() => onceToast('theme', UI_CFG.THEME_TIP));
+  if (s0.L.boss) later(() => onceToast('boss', UI_CFG.BOSS_TIP));
   if (G.introNow === 'traits') later(traitGuideStart);                        // после «Colors & traits» — первый ход вместе (T3.5)
   // механики (T3.10): знакомство (после GOT IT) — пульс, рука на соседе и тост; вторая и третья встреча — пульс без текста
   const kinds = MECH_KINDS.filter(k => mechTiles(s0, k).length), meet = mechMeet(G.save.mechMet, li, kinds);
@@ -5192,6 +5583,40 @@ function mechIntro(kind){
   const mg = G.mechGuide = { kind, moves: G.s.moves };
   log('event', 'mech.intro', kind);
   setTimeout(() => { if (G.mechGuide === mg) mechStep(); }, UI_CFG.MECH_PULSE_MS / G.timeScale);
+}
+// Знакомство с двусторонним (лаборатория): пульс на двусторонних, потом рука на открытой грани стороны хорошего хода (слово сразу в
+// открытую категорию или карточка в слот — лучший по smartPick среди сторон, видимых с камеры) и тост DUO_INTRO до хода; без приглушения.
+function duoIntro(){
+  if (!G.s || G.screen !== 'game' || G.s.lost || G.ending || G.s.moves) return;
+  const L = G.s.L, hosts = L.tiles.filter(t => t.twin >= 0 && cellOn(G.s, t.id)).map(t => t.id);
+  mechPulse(hosts, UI_CFG.MECH_PULSE_MS);
+  setTimeout(() => {
+    if (!G.s || G.s.L !== L || G.s.moves || G.screen !== 'game') return;
+    const items = legalMoves(G.s).filter(i => duoDirs(i)).sort((a, b) => moveScore(G.s, b) - moveScore(G.s, a));
+    const m = guideTarget(mechGuideCands(G.s, items));
+    if (m < 0){ toast(UI_CFG.DUO_INTRO); log('event', 'duo.intro', 'none'); return; }
+    G.mechGuide = { kind: 'duo', moves: G.s.moves };
+    guideSet('mech', m, { msg: UI_CFG.DUO_INTRO, dim: false });
+    log('event', 'duo.intro', 'tile=' + m + ' side=' + (L.tiles[m].host >= 0 ? 'B' : 'A') + ' ' + L.tiles[m].label);
+  }, UI_CFG.MECH_PULSE_MS / G.timeScale);
+}
+// Знакомство со скрытой темой (версия 12): пульс на карточках «???», потом рука на карточке «???», которую можно взять (хороший ход, видимая
+// с камеры — доворот), и тост THEME_TIP до хода; взять нечего или игрок уже сходил — только тост. Отметка seen.theme — в сейв (разово в жизни).
+function themeIntro(){
+  if (!G.s || G.screen !== 'game' || G.s.lost || G.ending) return;
+  const s = G.s, L = s.L, cards = L.tiles.filter(t => t.kind === 'cat' && L.hiddenCats.includes(t.cat) && s.alive[t.id]).map(t => t.id);
+  if (!G.demo){ G.save.seen = G.save.seen || {}; G.save.seen.theme = 1; save(); }
+  if (s.moves){ toast(UI_CFG.THEME_TIP); log('event', 'theme.intro', 'moved'); return; }
+  mechPulse(cards, UI_CFG.MECH_PULSE_MS);
+  setTimeout(() => {
+    if (!G.s || G.s.L !== L || G.screen !== 'game' || G.s.lost || G.ending) return;
+    const legal = new Set(legalMoves(G.s)), ok = cards.filter(i => legal.has(i) && G.s.alive[i]);
+    const m = !G.s.moves && ok.length ? guideTarget(mechGuideCands(G.s, ok)) : -1;
+    if (m < 0){ toast(UI_CFG.THEME_TIP); log('event', 'theme.intro', 'none cards=' + cards.length); return; }
+    G.mechGuide = { kind: 'theme', moves: G.s.moves };
+    guideSet('mech', m, { msg: UI_CFG.THEME_TIP, dim: false });
+    log('event', 'theme.intro', 'tile=' + m + ' cat=' + L.tiles[m].cat + ' ' + L.catNames[L.tiles[m].cat]);
+  }, UI_CFG.MECH_PULSE_MS / G.timeScale);
 }
 function mechStep(){
   const mg = G.mechGuide; if (!mg || !G.s || G.screen !== 'game' || G.s.lost || G.ending) return;
@@ -5254,7 +5679,7 @@ function tickGuide(){
   const wait = UI_CFG.GUIDE_LOST_MS / G.timeScale;
   if (t - G.guideLost < wait || t - G.lastInput < wait) return;
   G.guideLost = 0; log('event', 'guide.lost', gd.kind + ' tile=' + gd.id);
-  if (gd.kind === 'tutor') tutorStep(); else if (gd.kind === 'first') firstMoveGuide(); else if (gd.kind === 'trait') traitStep(); else if (gd.kind === 'mech') mechStep(); else if (gd.kind === 'boost') boostGuideLost(); else focusTile(gd.id);
+  if (gd.kind === 'tutor') tutorStep(); else if (gd.kind === 'first') firstMoveGuide(); else if (gd.kind === 'trait') traitStep(); else if (gd.kind === 'mech' && G.mechGuide && (G.mechGuide.kind === 'duo' || G.mechGuide.kind === 'theme')) focusTile(gd.id); else if (gd.kind === 'mech') mechStep(); else if (gd.kind === 'boost') boostGuideLost(); else focusTile(gd.id);
 }
 // Первый ход уровня 2: рука над видимым золотым кубиком (как шаг open1 обучения), остальное приглушено; снимается ходом.
 function firstMoveGuide(){
@@ -5426,9 +5851,15 @@ function tutorEnd(camera){
 }
 // Шапка: полоска — сколько кубиков снято из всех; подпись — сколько категорий закрыто (U10). Закрытие, чья анимация ещё
 // ждёт в очереди, не считается: число растёт вместе с похвалой.
+// Заголовок шапки — имя фигуры; у босса (лаборатория) — имя стоящей фигуры и «N/2».
+function hudTitle(){
+  if (!G.s) return;
+  const sp = G.s.L.spec, part = G.s.L.boss && V.part ? 1 : 0, nm = SHAPE_NAMES[part ? sp.boss.shape : sp.shape] || 'Level ' + (G.s.li + 1);
+  $('title').textContent = G.s.L.boss ? nm + ' \u00b7 ' + (part + 1) + '/2' : nm;   // «Part N/2» на 360 px не влезал — заставка и так «Part 2»
+}
 function hudProgress(){
   if (!G.s) return;
-  const T = G.s.L.tiles.length, done = T - G.s.alive.reduce((a, b) => a + b, 0);
+  const T = G.s.L.tiles.length, done = T - G.s.alive.reduce((a, b) => a + b, 0);   // у босса — по обеим фигурам, у двустороннего — по словам
   $('prog').firstChild.style.width = (100 * done / T).toFixed(1) + '%';
   const wait = G.pipe.filter(e => e.st.k === 'complete' && e.phase === 'new').length;
   $('subtitle').textContent = 'Categories ' + Math.max(0, catsClosed(G.s) - wait) + '/' + G.s.L.catNames.length;
@@ -5528,7 +5959,7 @@ function boostIntroDone(k){
   hudBoosters();
 }
 function tapTile(id){
-  if (!G.s || G.screen !== 'game' || G.ending || G.s.lost || G.paused) return;
+  if (!G.s || G.screen !== 'game' || G.ending || G.s.lost || G.paused || G.partFx) return;   // заставка «Part 2» босса — без ходов
   if (G.s.frozen[id] && G.s.alive[id]){ iceTap(id); return; }
   if (!isExposed(G.s, id)) return;
   const steps = [], blind = !!G.s.hidden[id];
@@ -5547,7 +5978,7 @@ function tapTile(id){
   traitAfterMove(n, steps);
 }
 // Партия идёт (playActive в ЛОГИКЕ UI): бустеры и камера игрока — не поверх финала, проигрыша и окон (ревью 23).
-function playNow(){ return playActive({ level: !!G.s, screen: G.screen, lost: !!(G.s && G.s.lost), ending: G.ending, winFx: !!G.winFx, won: !!G.s && isWin(G.s) }); }
+function playNow(){ return !G.partFx && playActive({ level: !!G.s, screen: G.screen, lost: !!(G.s && G.s.lost), ending: G.ending, winFx: !!G.winFx, won: !!G.s && isWin(G.s) }); }
 function useHint(){
   if (!playNow()) return;
   const bs = boostStates().hint;
@@ -5576,8 +6007,8 @@ function useMagnet(){
   const U = UI_CFG, lead = REDUCED ? 0 : U.MAGNET_LIFT_MS, b = $('btn-magnet');
   b.classList.remove('swing'); void b.offsetWidth; b.classList.add('swing'); setTimeout(() => b.classList.remove('swing'), U.MAGNET_SWING_MS);
   let k = 0; steps.forEach(st => { if (st.k !== 'collect') return;
-    const d = (k++) * CFG.MAGNET_STAGGER_MS / G.timeScale, m = V.meshes[st.tile];
-    if (m && lead) m.lift = { t0: now() + d, dur: lead / G.timeScale };
+    const d = (k++) * CFG.MAGNET_STAGGER_MS / G.timeScale, m = V.meshes[cellId(st.tile)];
+    if (m && lead && !cellOn(G.s, cellId(st.tile))) m.lift = { t0: now() + d, dur: lead / G.timeScale };   // двусторонний со вторым словом не поднимается — переворачивается
     popTile(st.tile, d + lead / G.timeScale); });
   pushSteps(steps, CFG.MAGNET_STAGGER_MS, { lead, trail: true, noStreak: true }); G.lastInput = now(); hudProgress();   // магнит — не ход игрока: серию не растит и не сбрасывает
   Sfx.play('magnet'); haptic('magnet'); log('event', 'booster', 'magnet' + (lead ? ' lift=' + lead : ''));
@@ -5745,7 +6176,7 @@ const Loupe = {
     if (!this.ringOn){ this.ringOn = true; el.classList.add('on'); }
   },
   show(d){
-    const U = UI_CFG, id = d.hold, t = G.s.L.tiles[id], c = loupeContent(t, !!G.s.hidden[id]), el = $('loupe');
+    const U = UI_CFG, id = d.hold, t = dispTile(G.s.L, G.s.L.tiles[id]), c = loupeContent(t, !!G.s.hidden[id]), el = $('loupe');   // скрытая тема — «???»; двусторонний — слово стороны под пальцем (pickAt)
     d.loupe = true; V.press = null;
     const ic = c.kind === 'cat' ? traitIcon(t) : null, esc = (x) => String(x).replace(/[&<>"]/g, (ch) => '&#' + ch.charCodeAt(0) + ';');
     el.innerHTML = c.kind === 'pic' ? '<span class="lp">' + c.emoji + '</span><span class="ln">' + esc(c.name) + '</span>'
@@ -5989,6 +6420,7 @@ async function warmChain(li){
   let h = '';
     G.save.level = nextPlayable(G.save.level);
   bootStep(0.62, 'chain'); await warmChain(G.save.level);
+  try { await texPrep(buildLevel(G.save.level), 'boot', 10); } catch (e) {}   // наклейки уровня из сейва — частями, а не одной задачей в startLevel
   startLevel(G.save.level, h !== 'game');   // уровень собран и виден за меню
   if (h !== 'game') goto(h || 'menu');
   bootStep(0.8, 'level');
