@@ -19,6 +19,8 @@
    Палитра — одно место (PROTO-BASE §9). Шрифты Fredoka (UI) и Nunito (плитки) — свои файлы в vendor/, есть запасные. */
 :root{
   --felt-hi:#33b394; --felt:#178069; --felt-lo:#0a4a43; --felt-dot:rgba(255,255,255,.035);
+  --felt-spot:#46c2a2;                                                   /* версия 13 (аудит A2): светлое пятно сукна по центру поля */
+  --shadow-ink:0,26,22;                                                  /*   тень-пятно под фигурой (rgb без альфы) */
   --on-felt:#fff8ea; --on-felt-soft:#bfe8dc;
   --rack:rgba(2,38,34,.34); --rack-edge:rgba(255,255,255,.13);
   --socket:rgba(0,30,26,.30); --socket-edge:rgba(0,0,0,.18);
@@ -42,15 +44,15 @@
   --font-tile:"CubeEmoji","Nunito","Arial Rounded MT Bold","Trebuchet MS",sans-serif;
 }
 @media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){ --felt-hi:#24917a; --felt:#0f6252; --felt-lo:#052c27; }
+  :root:not([data-theme="light"]){ --felt-hi:#24917a; --felt:#0f6252; --felt-lo:#052c27; --felt-spot:#30a68a; }
 }
-:root[data-theme="dark"]{ --felt-hi:#24917a; --felt:#0f6252; --felt-lo:#052c27; }
+:root[data-theme="dark"]{ --felt-hi:#24917a; --felt:#0f6252; --felt-lo:#052c27; --felt-spot:#30a68a; }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--felt-lo);color:var(--tile-ink);font:16px/1.25 var(--font);
   overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 #frame{position:relative;width:min(100vw,var(--frame-w));height:100dvh;height:100svh;margin:0 auto;overflow:hidden;
   background:radial-gradient(var(--felt-dot) 1px, transparent 1.6px) 0 0/7px 7px,
-             radial-gradient(110% 65% at 50% 55%, var(--felt-hi) 0%, var(--felt) 48%, var(--felt-lo) 100%);
+             radial-gradient(85% 46% at 50% 60%, var(--felt-spot) 0%, var(--felt-hi) 24%, var(--felt) 52%, var(--felt-lo) 100%);
   display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 /* шапка: монета с номером уровня, имя фигуры и полоска прогресса по кубикам; шестерёнка справа */
 header{position:relative;display:flex;align-items:center;gap:11px;height:64px;padding:0 12px 0 14px;flex:none}
@@ -87,10 +89,12 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
 #cats .slot,#bufp .slot{min-width:0}
 #cats .slot{height:66px}
 .slot{position:relative;border-radius:12px;display:flex;align-items:center;justify-content:center;text-align:center;cursor:pointer}
-#cats .slot.empty{border:2px dashed rgba(255,248,234,.32);background:rgba(0,0,0,.08)}
-/* пустые гнёзда подсказывают, что в них ляжет (U5): в слоте категории — контур билетика, в лотке — контур плитки */
+/* пустые гнёзда (версия 13, аудит C1): мягкие утопленные лунки без пунктира и контуров — панель не спорит с фигурой за взгляд.
+   Контуры билетика и плитки (U5) остались в разметке для журнала и тестов, но скрыты. */
+#cats .slot.empty,#bufp .slot.sock{border:0;background:var(--socket);box-shadow:inset 0 2px 5px rgba(0,0,0,.28),0 1px 0 rgba(255,255,255,.07)}
 .slot .ghost{width:var(--ghost-w);height:var(--ghost-h);opacity:.25;fill:none;stroke:var(--on-felt);stroke-width:2}
 .slot .ghost-tile{width:var(--ghost-tile);height:var(--ghost-tile);border:2px solid var(--on-felt);border-radius:8px;opacity:.25}
+.slot .ghost,.slot .ghost-tile{display:none}
 /* в категории осталось одно слово — мягкое золотое свечение билетика (U10); отдельным слоем, чтобы не спорить с bump */
 #cats .slot.card .glow{position:absolute;inset:0;border-radius:12px;pointer-events:none;box-shadow:0 0 12px 3px rgba(253,227,154,.85);animation:lastGlow 1.6s ease-in-out infinite}
 @keyframes lastGlow{0%,100%{box-shadow:0 0 8px 2px rgba(253,227,154,.6)}50%{box-shadow:0 0 16px 5px rgba(253,227,154,.95)}}
@@ -107,7 +111,7 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
 
 /* лоток — в стиле верхней панели категорий: гнёзда прямо на сукне, пустое — пунктир, закрытое — замок и «▶ AD» */
 #bufp{margin:8px 8px 0;padding:4px;border-radius:16px;gap:8px}
-#bufp .slot{height:52px;border-radius:12px;border:2px dashed rgba(255,248,234,.32);background:rgba(0,0,0,.08)}
+#bufp .slot{height:52px;border-radius:12px;border:0}
 #bufp .slot.word,#bufp .slot.card{border:0}
 #bufp .slot.word,.chip.word{background:var(--tile);box-shadow:inset 0 0 0 1.5px var(--tile-edge),0 3px 0 var(--tile-edge)}
 #bufp .slot.card{background:linear-gradient(180deg,var(--gold-hi),var(--gold));box-shadow:inset 0 0 0 1.5px var(--gold-edge),0 3px 0 var(--gold-edge)}
@@ -117,7 +121,12 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
 /* тревога в два шага (T3.8, F3.11): одно свободное гнездо — золотая обводка с пульсом --alarm-last (UI_CFG.ALARM_LAST_MS),
    мест нет — красная с пульсом --alarm-full (ALARM_FULL_MS); обводка видна и без анимации (reduced motion) */
 #bufp.last{box-shadow:inset 0 0 0 2.5px var(--gold-hi);animation:alarmLast var(--alarm-last) ease-in-out infinite}
-#bufp.danger{box-shadow:inset 0 0 0 2.5px var(--warn);animation:danger var(--alarm-full) ease-in-out infinite}
+#bufp.danger{box-shadow:inset 0 0 0 2.5px var(--warn);animation:danger var(--alarm-full) ease-in-out infinite;background:rgba(214,52,38,.42)}
+/* версия 13 (аудит C5): мест нет — сам лоток залит красным (а не только обводка), по краям поля — лёгкая красная виньетка */
+#bufp.danger .slot.sock{background:rgba(90,8,4,.35)}
+#game.danger::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;
+  background:radial-gradient(120% 90% at 50% 45%, rgba(255,60,40,0) 62%, rgba(255,60,40,.22) 100%);animation:dangerVig var(--alarm-full) ease-in-out infinite}
+@keyframes dangerVig{0%,100%{opacity:.7}50%{opacity:1}}
 @keyframes alarmLast{0%,100%{box-shadow:inset 0 0 0 2.5px var(--gold-hi),0 0 0 0 rgba(253,227,154,0)}50%{box-shadow:inset 0 0 0 2.5px var(--gold-hi),0 0 20px 4px rgba(253,227,154,.6)}}
 /* мест нет, палец лёг на кубик, тап по которому проиграет, — лоток вспыхивает красным (--tray-flash = TRAY_FLASH_MS);
    ::before, потому что ::after занят ударом проигрыша (bust); касания проходят насквозь */
@@ -141,8 +150,17 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
 .emo{font-size:30px;line-height:1}
 #bufp .emo{font-size:26px}
 .slot.bump{animation:bump .22s ease-out}
-@keyframes bump{0%{transform:scale(1)}40%{transform:scale(1.1)}100%{transform:scale(1)}}
+@keyframes bump{0%{transform:scale(1)}30%{transform:scale(.94)}65%{transform:scale(1.04)}100%{transform:scale(1)}}   /* версия 13 (D1): гнездо «принимает» фишку — сжатие и отдача */
 .slot.done{animation:done .38s ease-in}
+/* закрытие на билетике (версия 13, D2): вспышка, потом билетик гаснет — его копия (.tfly) улетает в монету уровня */
+.slot.done.fly{animation:doneFly .38s ease-out forwards}
+@keyframes doneFly{0%{transform:scale(1);filter:brightness(1)}30%{transform:scale(1.12);filter:brightness(1.45);box-shadow:0 0 0 3px #fff,0 0 22px 8px rgba(253,227,154,.95)}45%{opacity:0}100%{opacity:0}}
+.slot.tfly{z-index:8;pointer-events:none;filter:brightness(1.2);box-shadow:0 0 18px 6px rgba(253,227,154,.9)}
+.float-tag.praise{font-size:17px;padding:3px 10px;z-index:9;transform:translate(-50%,-50%) scale(.5)}
+.float-tag.praise.up{transform:translate(-50%,-50%) scale(1.06)}
+/* фишка-наклейка с поля (версия 13, D1): без своей плашки — внутри canvas с текстурой грани (строки снизу вверх — переворот) */
+.chip.stk{background:none!important;box-shadow:none!important;display:flex;align-items:center;justify-content:center;overflow:visible}
+.chip.stk canvas{display:block;flex:none;filter:drop-shadow(0 3px 3px rgba(0,0,0,.3))} .chip.stk canvas.flip{transform:scaleY(-1)}
 @keyframes done{0%{transform:scale(1);filter:brightness(1)}35%{transform:scale(1.16);filter:brightness(1.3)}100%{transform:scale(.2) rotate(-8deg);filter:brightness(1.5)}}
 .shake{animation:shake .4s}
 @keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-6px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(4px)}}
@@ -167,7 +185,7 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
   box-shadow:inset 0 0 0 1.5px var(--gold-edge),0 3px 0 var(--gold-edge),0 6px 14px rgba(0,0,0,.25)}
 .float-tag.up{transform:translate(-50%,-130%) scale(1)}
 /* чистая серия (задача 18): огонёк «×N» на углу билетика последней категории, подскок при росте; «Combo!» — оранжевая надпись */
-.streak{position:absolute;top:-9px;right:-7px;z-index:2;display:flex;align-items:center;gap:2px;padding:2px 6px 2px 5px;border-radius:10px;pointer-events:none;
+.streak{position:absolute;top:-21px;right:-4px;z-index:2;display:flex;align-items:center;gap:2px;padding:2px 6px 2px 5px;border-radius:10px;pointer-events:none;
   background:linear-gradient(180deg,#ffb347,#ff6a3d);color:#fff;font:800 12px/1 var(--font);text-shadow:0 1px 0 rgba(150,40,10,.5);
   box-shadow:0 2px 0 #c7471f,0 0 10px 1px rgba(255,140,60,.75)}
 .streak svg{width:9px;height:12px;display:block}
@@ -183,6 +201,9 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
 
 #game{flex:1;position:relative;touch-action:none;min-height:0}
 #game canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* тень-пятно под фигурой (версия 13, аудит A2): эллипс под нижним краем проекции, место и размер — shadowTick (shell.js) */
+#shadow{position:absolute;left:0;top:0;width:100px;height:100px;border-radius:50%;pointer-events:none;opacity:0;will-change:transform;transform-origin:0 0;
+  background:radial-gradient(closest-side, rgba(var(--shadow-ink),.68), rgba(var(--shadow-ink),.32) 55%, rgba(var(--shadow-ink),0) 100%);transition:opacity .25s}
 
 /* бустеры — зелёные таблетки («помощь»): значок, название, счётчик в одну строку; красный оставлен только тревоге */
 footer{display:flex;gap:14px;justify-content:center;padding:6px 16px calc(14px + env(safe-area-inset-bottom));flex:none}
@@ -246,8 +267,8 @@ footer{display:flex;gap:14px;justify-content:center;padding:6px 16px calc(14px +
   background:linear-gradient(180deg,var(--gold-hi),var(--gold));box-shadow:inset 0 0 0 2px var(--gold-edge),0 4px 0 var(--gold-edge),0 10px 22px rgba(0,0,0,.3);
   animation:clearIn .32s cubic-bezier(.2,.8,.3,1)}
 @keyframes clearIn{0%{transform:scale(.6)}60%{transform:scale(1.08)}100%{transform:scale(1)}}
-.cl-big{display:block;font-weight:700;font-size:34px;line-height:1.1;color:#fff6dc;letter-spacing:1px;
-  -webkit-text-stroke:2.5px #4a2a0e;paint-order:stroke fill;text-shadow:0 3px 0 var(--gold-edge)}
+.cl-big{display:block;font-weight:700;font-size:36px;line-height:1.1;color:#fff;letter-spacing:1px;
+  -webkit-text-stroke:5px #4a2208;paint-order:stroke fill;text-shadow:0 4px 0 #6b3a0c,0 6px 12px rgba(60,25,0,.45)}   /* версия 13 (аудит C4): белые буквы с толстой тёмно-коричневой обводкой */
 .cl-shape{display:none;margin-top:2px;font-weight:700;font-size:19px;color:var(--gold-ink);letter-spacing:1.5px}
 .clearbar.shape .cl-shape{display:block;animation:rbchip .25s ease-out}
 /* рука-указатель (T3.2): поверх поля и эффектов, под тостом и окнами; касания проходят насквозь. Ширину и кончик пальца
@@ -612,6 +633,8 @@ footer{display:flex;gap:14px;justify-content:center;padding:6px 16px calc(14px +
 .labrow i{flex:none;font-style:normal;font-weight:700;color:#0f6252}
 .labrow.done{background:#e3f1e6;box-shadow:0 4px 0 #bcd6c2}
 @media (prefers-reduced-motion: reduce){ #cats .slot.treveal,.partbar{animation:none} }
+/* настройки (версия 13): музыка и звуки — два переключателя в ряд */
+.tgl2{display:flex;gap:8px} .tgl2 .btn{flex:1;min-width:0;padding-left:2px;padding-right:2px;font-size:13px;letter-spacing:0;white-space:nowrap}
 /* КОНЕЦ ОБОЛОЧКИ-CSS */
 </style>
 </head>
@@ -660,7 +683,7 @@ footer{display:flex;gap:14px;justify-content:center;padding:6px 16px calc(14px +
   </header>
   <section class="panel" id="cats"></section>
   <section class="panel" id="bufp"></section>
-  <div id="game"><canvas id="cv"></canvas></div>
+  <div id="game"><div id="shadow" aria-hidden="true"></div><canvas id="cv"></canvas></div>   <!-- #shadow — тень-пятно под фигурой (версия 13): место ставит shadowTick в shell.js -->
   <footer>
     <button class="boost" id="btn-hint" aria-label="hint"><div class="sq"><svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-4 12.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3A7 7 0 0 0 12 2zm-1.2 13.5-.9-4.6 1.4.6.7-1.6.7 1.6 1.4-.6-.9 4.6zM9 19.5h6V21a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z"/></svg></div>
       <div class="cap">Hint</div><div class="cnt" id="cnt-hint">3</div></button>
