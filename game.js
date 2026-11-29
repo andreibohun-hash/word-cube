@@ -1107,6 +1107,18 @@ const UI_CFG = {
   // бустеры по уровням (T3.9, решение 1): до уровня открытия — серая таблетка с замком «Lv N», на нём — пульс, рука и тост,
   // первое использование бесплатно (сейв boostersIntro)
   FREE_REVIVE: true,        // первый ревайв в жизни бесплатный (ключ free_revive удалённого конфига)
+  // места показа rewarded — имена SayKit-плейсментов (версия 13.2, Андрей 29.11: «ревайв слот отправлять… ad_rewarded_revive_<слот>»):
+  // вторым аргументом showRewarded(onReward, placement) и в adPlace; список для обёртки — release/bot-description.md, README сборки
+  AD_PLACES: {
+    revive_tray: 'ad_rewarded_revive_tray',             // окно проигрыша: ревайв «+1 TRAY SPACE» за рекламу
+    revive_category: 'ad_rewarded_revive_category',     //   ревайв «OPEN A CATEGORY SLOT» за рекламу (главная кнопка или ссылка)
+    hint: 'ad_rewarded_hint',                           // бустер Hint пуст, монет на пачку нет — реклама сразу (+BOOSTER_AD_GIVES)
+    magnet: 'ad_rewarded_magnet',                       //   то же для Magnet
+    shop_hint: 'ad_rewarded_shop_hint',                 // магазин: «▶ watch ad +N Hint»
+    shop_magnet: 'ad_rewarded_shop_magnet',             //   «▶ watch ad +N Magnet»
+    board_tray: 'ad_rewarded_board_tray',               // закрытое гнездо лотка «▶ AD» на поле
+    board_category: 'ad_rewarded_board_category',       // закрытый слот категории «▶ AD» на поле
+  },
   INTER_FROM: 15,           // межуровневая реклама — с победы на этом уровне (номер с 1; ключ inter_start_level, Андрей 29.10)
   INTER_ON_RETRY: true,     //   и на RESTART LEVEL после проигрыша с того же уровня (ключ inter_on_retry)
   HINT_FROM: 2,             // Hint открывается на уровне 3 (номер уровня с нуля)
@@ -1137,7 +1149,11 @@ const UI_CFG = {
   CAM_HOME_MS: 400,         // двойной тап по сукну — стартовый ракурс (и масштаб подгонки) за столько
   DOUBLE_TAP_MS: 350,       //   два тапа по пустому полю (между отпусканиями) не дальше этого по времени
   DOUBLE_TAP_PX: 32,        //   и по месту
-  STICK_FADE_MS: 120,       // подписи верхних/нижних граней поворачиваются к верху экрана шагом 90° (U11) — кроссфейд
+  STICK_FADE_MS: 120,       // подписи верхних/нижних граней поворачиваются к верху экрана шагом 90° (U11) — кроссфейд (запасной путь)
+  STICK_ANIM: 'rotate',     // смена верха подписи (версия 13.2, Андрей 29.11: «не резко, а с анимацией»): 'rotate' — наклейка
+                            //   поворачивается в плоскости грани кратчайшим путём (90° / 180°); 'fade' — прежний кроссфейд STICK_FADE_MS
+  STICK_ROT_MS: 250,        //   поворот за столько, мягкое замедление (stickEase)
+  STICK_ROT_OVER: 0.06,     //   «дотяг»: перелёт за конечный угол на такую долю поворота (90° → ~5°) и один возврат, без дребезга
   STICK_HYST: 0.12,         //   новая сторона должна быть лучше текущей на столько (скалярное произведение), иначе не дёргать
   CAM_PAD: 0.62,            // полкубика с запасом вокруг центра кубика при расчёте рамки проекции (fitCamera, fitNeed, projBox)
   CAM_FIT_EPS: 0.01,        // подгонка ближе текущего zoom меньше чем на столько — не трогать камеру (без микродвижений)
@@ -1631,6 +1647,13 @@ function reviveOffer(save, s){
   const tray = !s || s.bufCap < trayMax(s), slot = !s || (s.slotOpen.indexOf(false) >= 0 && (freeSlot(s) < 0 || !tray));
   return { free, kind: tray ? 'tray' : slot ? 'slot' : null, alt: tray && slot ? 'slot' : null };
 }
+// Имя места rewarded (UI_CFG.AD_PLACES): where — 'revive' | 'boost' | 'shop' | 'board', k — 'tray' | 'slot' (категория) | бустер
+// ('hint', 'magnet'). Неизвестное сочетание — null (оболочка тогда пишет frame.error и ставит 'ad_rewarded_unknown').
+function rewardedPlace(where, k){
+  const c = k === 'slot' || k === 'category' ? 'category' : k, P = UI_CFG.AD_PLACES;
+  const key = where === 'boost' ? c : where === 'revive' || where === 'shop' || where === 'board' ? where + '_' + c : null;
+  return key && Object.prototype.hasOwnProperty.call(P, key) ? P[key] : null;
+}
 // Межуровневая реклама (Андрей 29.10: первая — с 15-го, ключи как в Twist Away): kind 'next' — NEXT LEVEL после победы на уровне
 // levelNo (номер с 1), 'retry' — RESTART LEVEL после проигрыша на нём. skip — демо, уровень дня и фигура из showShape: без рекламы.
 function interDue(levelNo, kind, skip){
@@ -1975,6 +1998,56 @@ function faceUp(n, camUp, cur, hyst){
 function sideUp(camUp, cur, hyst){
   hyst = hyst === undefined ? UI_CFG.STICK_HYST : hyst;
   return cur === -1 ? (camUp[1] > hyst ? 1 : -1) : (camUp[1] < -hyst ? -1 : 1);
+}
+// --- поворот подписи в плоскости грани (версия 13.2) ---
+// Знаковый угол (рад, (−π, π]) поворота вокруг нормали n от верха подписи a к верху b (единичные, в плоскости грани): кратчайший
+// путь — ±π/2 или π. Знак — по правилу правой руки вокруг n (как поворот наклейки вокруг её локальной оси z).
+function stickTurn(a, b, n){
+  const c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const x = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], s = x[0] * n[0] + x[1] * n[1] + x[2] * n[2];
+  return wrapAng(Math.atan2(s, c));
+}
+// Угол в (−π, π].
+function wrapAng(a){ a = a % (2 * Math.PI); if (a > Math.PI) a -= 2 * Math.PI; if (a <= -Math.PI) a += 2 * Math.PI; return a; }
+// Новая цель во время поворота: наклейка показана с отклонением cur от прежнего верха, новый верх дальше на turn (stickTurn).
+// → отклонение от нового верха, с которого поворот продолжается (угол на экране тот же — без рывка), кратчайшим путём.
+// Ровно π (переворот из покоя) — в сторону знака hint (по умолчанию +).
+function stickRetarget(cur, turn, hint){
+  const a = wrapAng(cur - turn);
+  return Math.abs(Math.abs(a) - Math.PI) < 1e-9 ? (hint < 0 ? -Math.PI : Math.PI) : a;
+}
+// Насколько повернулся экранный верх в плоскости грани с нормалью n (координаты вида D) по пути вида cus (camUp подряд, шаг мелкий):
+// сумма знаковых приращений угла проекции, рад (правая рука вокруг n). Для полуоборота подписи: подпись крутится туда же, куда ушёл
+// экранный верх (на экране — короткий путь: фигура +100° и подпись 180° навстречу дают 80°, а не 280°).
+function upTrack(n, cus){
+  let sum = 0, pa = null;
+  for (const c of cus){
+    const k = c[0] * n[0] + c[1] * n[1] + c[2] * n[2], p = [c[0] - k * n[0], c[1] - k * n[1], c[2] - k * n[2]];
+    if (Math.hypot(p[0], p[1], p[2]) < 1e-6) continue;
+    if (pa){ const x = [pa[1] * p[2] - pa[2] * p[1], pa[2] * p[0] - pa[0] * p[2], pa[0] * p[1] - pa[1] * p[0]];
+      sum += Math.atan2(x[0] * n[0] + x[1] * n[1] + x[2] * n[2], pa[0] * p[0] + pa[1] * p[1] + pa[2] * p[2]); }
+    pa = p;
+  }
+  return sum;
+}
+// Сглаживание поворота k ∈ [0, 1] → доля пройденного угла: «easeOutBack» с одним перелётом на over (доля угла) и возвратом к 1.
+// Параметр s подбирается под over: пик 1 + 4s³ / (27 (s + 1)²). over = 0 — кубическое замедление без перелёта.
+const _easeS = new Map();
+function stickEase(k, over){
+  over = over === undefined ? UI_CFG.STICK_ROT_OVER : over;
+  if (k <= 0) return 0;
+  if (k >= 1) return 1;
+  const u = k - 1;
+  if (!(over > 0)) return 1 + u * u * u;
+  let s = _easeS.get(over);
+  if (s === undefined){ let lo = 0, hi = 10; for (let i = 0; i < 60; i++){ const m = (lo + hi) / 2; if (4 * m * m * m / (27 * (m + 1) * (m + 1)) < over) lo = m; else hi = m; } s = (lo + hi) / 2; _easeS.set(over, s); }
+  return 1 + (s + 1) * u * u * u + s * u * u;
+}
+// Наклейка повёрнута на угол a в плоскости грани: углы скруглённой плашки выходят за ребро кубика (half — полуребро грани кубика).
+// → масштаб ≤ 1, при котором повёрнутая плашка (сторона face, отступ inset и радиус скругления rr — доли стороны) не выходит за ребро.
+function stickFit(a, face, half, inset, rr){
+  const h = face * (0.5 - inset), r = face * rr, c = h - r, reach = c * (Math.abs(Math.cos(a)) + Math.abs(Math.sin(a))) + r;
+  return reach > half ? half / reach : 1;
 }
 // Базис наклейки грани с нормалью d (модель, DIRS) при повороте стоя M и выбранных верхах stick { top, bot, side } (координаты D):
 // → { n, up } в координатах модели. Без поворота и с верхами по умолчанию (top −z, bot +z) — прежний FACE_ROT.
@@ -3442,9 +3515,9 @@ const V = { ok: false, meshes: [], crateMeshes: [], debris: [], pick: [], chains
   // камера (задача 13): pre — поворот стоя (решение 5, uprightTurn; preM — его целочисленная матрица), upAx / fwdAx — «верх» и «к
   // камере» вида в координатах модели; stick — верх подписей верхних/нижних граней в координатах вида (U11, faceUp);
   // pan — сдвиг щипком в плоскости экрана, piv — центр вращения (середина рамки живых после подгонки), zoomFit — масштаб
-  // завершённой подгонки (U3) и pivFit — её центр, camTw — твин масштаба/сдвига/центра, stickFade — кроссфейд наклеек
+  // завершённой подгонки (U3) и pivFit — её центр, camTw — твин масштаба/сдвига/центра, stickFade — кроссфейд наклеек, stickRot — их поворот (13.2)
   pre: new THREE.Quaternion(), preM: quarterM(0, 0), upAx: new THREE.Vector3(0, 1, 0), fwdAx: new THREE.Vector3(0, 0, 1),
-  stick: { top: [0, 0, -1], bot: [0, 0, 1], side: 1 }, pan: [0, 0], piv: new THREE.Vector3(), zoomFit: 1, pivFit: new THREE.Vector3(), camTw: null, stickFade: null,
+  stick: { top: [0, 0, -1], bot: [0, 0, 1], side: 1 }, pan: [0, 0], piv: new THREE.Vector3(), zoomFit: 1, pivFit: new THREE.Vector3(), camTw: null, stickFade: null, stickRot: null, stickAt: null,
   // финал (задача 17): ghosts — золотые кубики силуэта { g, mat, home, born, d }, glintT — начало блика, glintOn 0/1/2; entryT — когда
   // началась волна входа (entryBorn), entryEnd — когда лёг её последний кубик, entryOpen — повтор входа начат и не закрыт в журнале
   ghosts: [], glintT: 0, glintOn: 0, entryT: 0, entryEnd: 0, entryOpen: false };
@@ -3761,11 +3834,12 @@ function initGL(){
 // Ориентация наклейки грани k (DIRS): базис faceBasis — нормаль, «верх» подписи по повороту стоя и выбранным верхам V.stick.
 // Без поворота и с верхами по умолчанию — прежний FACE_ROT (бока — подпись по +y, верх — по −z, низ — по +z).
 const _foM = new THREE.Matrix4(), _foU = new THREE.Vector3(), _foN = new THREE.Vector3(), _foR = new THREE.Vector3();
-function faceOrient(f, k){
+function faceQuat(k, out){
   const b = faceBasis(DIRS[k], V.preM, V.stick);
   _foN.fromArray(b.n); _foU.fromArray(b.up); _foR.crossVectors(_foU, _foN);
-  f.quaternion.setFromRotationMatrix(_foM.makeBasis(_foR, _foU, _foN));
+  return out.setFromRotationMatrix(_foM.makeBasis(_foR, _foU, _foN));
 }
+function faceOrient(f, k){ faceQuat(k, f.quaternion); f.scale.setScalar(1); }   // масштаб — после поворота подписи (stickRotApply, версия 13.2)
 // Грань k — верхняя (1) / нижняя (−1) в координатах вида или боковая (0).
 const faceSideD = (k) => mulMV(V.preM, DIRS[k])[1];
 
@@ -3819,7 +3893,7 @@ function texPrep(L, why, budget){
   });
 }
 function clearScene(){
-  stickFadeEnd();
+  stickFadeEnd(); stickRotEnd(false);
   for (const m of V.meshes) if (m) fadeDispose(m.mat);
   if (V.matMyst) fadeDispose(V.matMyst);
   for (const m of V.meshes) if (m){ labFadeEnd(m); V.root.remove(m.g); texPut(V.sceneL, m.texKey, m.tex, m.px); m.mat.dispose(); if (m.ice && m.ice.material !== V.matIce && m.ice.material !== V.matIceGold) m.ice.material.dispose();
@@ -3862,7 +3936,7 @@ function buildScene(L){
   V.preM = up.M; V.pre.setFromRotationMatrix(new THREE.Matrix4().set(...up.M[0], 0, ...up.M[1], 0, ...up.M[2], 0, 0, 0, 0, 1));
   V.upAx.fromArray(mulMV(MT, [0, 1, 0])); V.fwdAx.fromArray(mulMV(MT, [0, 0, 1]));
   const cu0 = viewRotInv([0, 1, 0], sv.yaw, sv.pitch);
-  V.stick = { top: faceUp([0, 1, 0], cu0), bot: faceUp([0, -1, 0], cu0), side: sideUp(cu0) };
+  V.stick = { top: faceUp([0, 1, 0], cu0), bot: faceUp([0, -1, 0], cu0), side: sideUp(cu0) }; V.stickAt = { yaw: sv.yaw, pitch: sv.pitch };
   V.pan = [0, 0]; V.piv.set(0, 0, 0); V.zoomFit = 1; V.pivFit.set(0, 0, 0); V.camTw = null; G.clothTap = null;
   V.deepLook = !!(L.spec && L.spec.deep);   // глубокий уровень (v3): грани у соседа не рисуются, ядро без наклеек (deepCull)
   if (up.turns) log('event', 'upright', 'axis=' + 'xyz'[up.axis] + ' turns=' + up.turns + ' aspect=' + up.aspect0.toFixed(2) + '→' + up.aspect1.toFixed(2));
@@ -4239,8 +4313,12 @@ function spinCheck(id, short){
 }
 // --- подписи верхних и нижних граней к верху экрана (U11): на отпускании драга (по ракурсу, где остановится инерция), после
 // доворота и при сборке уровня верх подписи выбирается заново (faceUp, шаг 90°, гистерезис STICK_HYST). Сменился — у живых
-// кубиков наклейки этих граней поворачиваются; старая гаснет, новая проявляется за STICK_FADE_MS (копии материала наклейки
-// с прозрачностью, своя пара на материал). Боковые грани не трогаются. Кубик, открывающий загадку, доворачивается в конце.
+// кубиков наклейки этих граней поворачиваются. Версия 13.2 (STICK_ANIM 'rotate'): наклейка поворачивается в плоскости грани
+// кратчайшим путём за STICK_ROT_MS с дотягом STICK_ROT_OVER — только кватернион и масштаб уже существующих мешей, один угол на
+// направление грани для всех кубиков (stickRotStart / stickRotApply); новая смена во время поворота продолжает от текущего угла.
+// Запасной путь ('fade', а также pfSdk.gpu.safe — как раньше): старая гаснет, новая проявляется за STICK_FADE_MS (копии материала
+// наклейки с прозрачностью, своя пара на материал). reduced motion и не игровой экран — сразу. Кубик, открывающий загадку,
+// доворачивается в конце.
 const FADE = new WeakMap();
 function fadeMats(src){
   let p = FADE.get(src);
@@ -4259,9 +4337,19 @@ function stickerUpdate(why, yaw, pitch, instant){
   if (!sameV(bot, V.stick.bot)) ch.push(-1);
   if (side !== (V.stick.side === -1 ? -1 : 1)) ch.push(0);   // фигуру перевернули — подписи боковых граней тоже (PITCH_FREE)
   if (!ch.length) return false;
+  const mode = instant || REDUCED || G.screen !== 'game' ? 'now' : UI_CFG.STICK_ANIM === 'fade' || gpuSafe() ? 'fade' : 'rotate';
   stickFadeEnd();
+  if (mode !== 'rotate') stickRotEnd(true);
+  const prev = V.stick, from = V.stickAt || { yaw: V.yaw, pitch: V.pitch };
   V.stick = { top, bot, side };
-  const fade = !instant && !REDUCED && G.screen === 'game', faded = [];
+  V.stickAt = { yaw: yaw === undefined ? V.yaw : yaw, pitch: pitch === undefined ? V.pitch : pitch };
+  if (mode === 'rotate'){
+    stickRotStart(why, prev, ch, from, V.stickAt);
+    chainRelayout();
+    log('event', 'stickers', why + ' top=' + top.join(',') + ' bot=' + bot.join(',') + ' side=' + side);
+    return true;
+  }
+  const fade = mode === 'fade', faded = [];
   V.meshes.forEach((m) => {
     if (!m || !m.g.visible || m.gone || (m.reveal && !m.revealDone)) return;
     for (const f of m.faces){
@@ -4278,6 +4366,65 @@ function stickerUpdate(why, yaw, pitch, instant){
   if (faded.length){ V.stickFade = { t: now(), faded, mats: [...new Set(faded.map(x => x.src))] }; log('fx.start', 'stickers', why + ' faces=' + faded.length); }
   log('event', 'stickers', why + ' top=' + top.join(',') + ' bot=' + bot.join(',') + ' side=' + side);
   return true;
+}
+// Поворот подписей (версия 13.2). V.stickRot = { dirs: [6 × { t, p0 } | null], ms: Set кубиков }: у направления грани k наклейка
+// показана с отклонением φ(t) = p0 · (1 − stickEase(доли времени)) от своего верха — кватернион faceQuat(k) · Rz(φ) и масштаб stickFit
+// (скруглённые углы плашки не вылезают за ребро на 45°), общие для всех кубиков. Смена во время поворота: p0 = stickRetarget(φ сейчас,
+// угол между прежним и новым верхом) — с того же угла на экране, кратчайшим путём.
+const _srQ = [0, 1, 2, 3, 4, 5].map(() => new THREE.Quaternion()), _srZ = new THREE.Quaternion(), _srAx = new THREE.Vector3(0, 0, 1), _srS = [1, 1, 1, 1, 1, 1], _srOn = [];
+const STICK_PLATE = { inset: 8 / 256, rr: 34 / 256 };   // плашка наклейки (drawLabel / drawPlate): отступ и радиус скругления — доли стороны
+function stickRotPhi(d, t){ const x = (t - d.t) * G.timeScale / UI_CFG.STICK_ROT_MS; return x >= 1 ? 0 : d.p0 * (1 - stickEase(x)); }
+function stickRotStart(why, prev, ch, from, to){
+  const t = now();
+  // путь вида от ракурса, где верх выбирался прошлый раз, к нынешнему — шагами ≤ 0,3 рад: куда ушёл экранный верх (upTrack)
+  const steps = Math.min(64, 1 + Math.ceil(Math.max(Math.abs(to.yaw - from.yaw), Math.abs(to.pitch - from.pitch)) / 0.3)), cus = [];
+  for (let i = 0; i <= steps; i++) cus.push(viewRotInv([0, 1, 0], from.yaw + (to.yaw - from.yaw) * i / steps, from.pitch + (to.pitch - from.pitch) * i / steps));
+  let R = V.stickRot;
+  if (R) log('fx.end', 'stickers', 'retarget');
+  else R = V.stickRot = { dirs: [null, null, null, null, null, null], ms: new Set() };
+  const turns = [];
+  for (let k = 0; k < 6; k++){
+    if (!ch.includes(faceSideD(k))) continue;
+    const d = R.dirs[k], cur = d ? stickRotPhi(d, t) : 0;
+    const turn = stickTurn(faceBasis(DIRS[k], V.preM, prev).up, faceBasis(DIRS[k], V.preM, V.stick).up, DIRS[k]);
+    const psi = upTrack(mulMV(V.preM, DIRS[k]), cus);   // полоборота — в сторону ухода экранного верха (подпись идёт к −p0)
+    R.dirs[k] = { t, p0: stickRetarget(cur, turn, Math.abs(psi) > 1e-3 ? -psi : (cur || 1)) };
+    turns.push(k + ':' + Math.round(R.dirs[k].p0 * 180 / Math.PI));
+  }
+  let n = 0;
+  V.meshes.forEach((m) => {
+    if (!m || !m.g.visible || m.gone || (m.reveal && !m.revealDone)) return;
+    R.ms.add(m);
+    for (const f of m.faces) if (R.dirs[f.userData.dir] && f.visible) n++;
+  });
+  stickRotApply(t);
+  log('fx.start', 'stickers', why + ' rot faces=' + n + ' deg=' + turns.join(','));
+}
+function stickRotApply(t){
+  const R = V.stickRot; if (!R) return;
+  const half = (CFG.CUBE - CFG.GAP) / 2;
+  let live = false;
+  _srOn.length = 0;
+  for (let k = 0; k < 6; k++){
+    const d = R.dirs[k]; if (!d) continue;
+    const phi = stickRotPhi(d, t);
+    if (phi === 0) R.dirs[k] = null; else live = true;
+    faceQuat(k, _srQ[k]); if (phi) _srQ[k].multiply(_srZ.setFromAxisAngle(_srAx, phi));
+    _srS[k] = stickFit(phi, CFG.FACE, half, STICK_PLATE.inset, STICK_PLATE.rr);
+    _srOn.push(k);
+  }
+  if (_srOn.length) for (const m of R.ms){
+    if (m.reveal && !m.revealDone) continue;   // загадка доворачивается в конце раскрытия (tickReveal → faceOrient)
+    for (const f of m.faces){ const k = f.userData.dir; if (_srOn.includes(k)){ f.quaternion.copy(_srQ[k]); f.scale.setScalar(_srS[k]); } }
+  }
+  if (!live){ V.stickRot = null; log('fx.end', 'stickers'); }
+}
+// Прервать поворот: done — наклейки сразу в конечное положение (перед кроссфейдом или мгновенной сменой); иначе — сцена уходит.
+function stickRotEnd(done){
+  const R = V.stickRot; if (!R) return;
+  V.stickRot = null;
+  if (done) for (const m of R.ms) if (!(m.reveal && !m.revealDone)) for (const f of m.faces) if (R.dirs[f.userData.dir]) faceOrient(f, f.userData.dir);
+  log('fx.end', 'stickers');
 }
 function stickFadeTick(t){
   const F = V.stickFade; if (!F) return;
@@ -4581,6 +4728,7 @@ function updateScene(){
   const t = now(), U = UI_CFG;
   applyRotation();
   stickFadeTick(t);
+  stickRotApply(t);
   labelTick(t);
   // приглушение на шагах с рукой (T3.2): общие «тусклые» материалы корпусов и ящиков — база × (1 − DIM × доля)
   const dk = dimAmt(t), dv = 1 - U.DIM * dk;
@@ -5530,7 +5678,7 @@ $('card').addEventListener('click', (e) => {
   else if (act === 'daily-done'){ startLevel(G.save.level, true); goto('menu'); }   // решённый уровень дня не остаётся за меню (справка, «resume» вернули бы в него)
   else if (act === 'daily-locked'){ metaToast('Daily puzzle unlocks after level ' + UI_CFG.DAILY_UNLOCK, b); log('event', 'daily.locked', 'maxLevel=' + G.save.maxLevel); }
   else if (act === 'lv-locked'){ metaToast('Finish level ' + (G.save.maxLevel + 1) + ' first', b); log('event', 'map.locked', 'level=' + (+b.dataset.lv + 1)); }
-  else if (act === 'shop-ad'){ const k = b.dataset.k; adPlace = k; showRewarded(() => { adGift(k); if (G.screen === 'shop'){ if (shopReturn(G.shopFor, k, G.metaBack, !!G.s) === 'game'){ goto('game'); badgePop($('cnt-' + k)); return; } goto('shop', G.shopFor); const c = $('card').querySelector('.shrow[data-k="' + k + '"] .shhave'); if (c) badgePop(c); } }); }
+  else if (act === 'shop-ad'){ const k = b.dataset.k; rewarded(rewardedPlace('shop', k), () => { adGift(k); if (G.screen === 'shop'){ if (shopReturn(G.shopFor, k, G.metaBack, !!G.s) === 'game'){ goto('game'); badgePop($('cnt-' + k)); return; } goto('shop', G.shopFor); const c = $('card').querySelector('.shrow[data-k="' + k + '"] .shhave'); if (c) badgePop(c); } }); }
   else if (act === 'meta-close'){ const to = G.metaBack; G.shopFor = null; if (to && to !== 'game' && !META_SCREENS[to]) goto(to); else if (G.s) goto('game'); else goto('menu'); }
 });
 // Выход из начатого уровня (замечание бота 24.10): QUIT LEVEL, другой уровень с карты LEVELS, ежедневный пазл — одно событие
@@ -5614,6 +5762,8 @@ function loseCard(){
   const main = off.kind
     ? `<button class="btn ${off.free ? 'help' : 'ad'}" data-act="${ACT[off.kind]}" data-free="${off.free ? 1 : 0}">${off.free ? 'FREE REVIVE: ' : '▶ '}${WHAT[off.kind]}</button>`
     : '<button class="btn" data-act="retry">RESTART LEVEL</button>';
+  if (off.kind) log('event', 'revive.offer', 'slot=' + (off.kind === 'tray' ? 'tray' : 'category') + ' free=' + off.free + ' placement=' + (off.free ? 'none' : rewardedPlace('revive', off.kind))
+    + (off.alt ? ' alt=category altPlacement=' + rewardedPlace('revive', off.alt) : ''));   // что предложили (версия 13.2): ссылка-альтернатива — всегда за рекламу
   log('event', 'lose.offer', 'kind=' + off.kind + ' free=' + off.free + ' alt=' + off.alt + (tip ? ' tip' : '') + (tile ? ' tile=' + tile.id : ''));
   return `<div class="card-o lose"><div class="lhead">${chip}<h2>${title}</h2></div>
     <p class="lclose">${info.close ? 'So close! ' : ''}${info.close && info.deep ? `<b>${info.left} of ${info.total}</b> left` : `<b>${info.cleared} of ${info.total}</b> cleared`}</p><div class="lprog"><i style="width:${(100 * info.cleared / info.total).toFixed(1)}%"></i></div>
@@ -5639,7 +5789,7 @@ function revive(kind, free){
     pushSteps(st);
     reviveShow(kind, kind === 'tray' ? cap : i);
   };
-  if (free) go(); else { adPlace = kind === 'tray' ? 'tray space' : 'category slot'; showRewarded(go); }
+  if (free) go(); else rewarded(rewardedPlace('revive', kind), go);
 }
 // Обучающий ревайв: UI_CFG.REVIVE_SHOW_MS новое гнездо лотка (или слот категории) выезжает с золотым свечением и подписью
 // «+1 space» / «+1 category slot»; потом подсветка цели reviveHintTarget с кольцом и рукой (без траты Hint) и, на первом
@@ -5686,10 +5836,17 @@ function giftClear(){
   document.querySelectorAll('.slot.gift').forEach(el => { el.classList.remove('gift'); el.style.removeProperty('--gd'); });
 }
 // Реклама. Обёртка Proto-vibe заменяет тела showRewarded и showInterstitial настоящим SayKit; здесь — заглушка.
-// showRewarded(onReward): за награду, onReward — только если досмотрели; место — в adPlace (hint | magnet | tray space | category slot).
+// showRewarded(onReward, placement): за награду, onReward — только если досмотрели; placement — имя места SayKit из UI_CFG.AD_PLACES
+// (ad_rewarded_revive_tray, ad_rewarded_revive_category, ad_rewarded_hint, …; версия 13.2), то же имя — в глобальной adPlace (для обёрток,
+// которые читают её). Все показы идут через rewarded(place, onReward): журнал ad.rewarded placement=…
 // showInterstitial(onDone): межуровневая (вызывает interThen на NEXT LEVEL и RESTART LEVEL); onDone — когда закрылась.
 let adPlace = '';
-function showRewarded(onReward){ adStub(adPlace || 'rewarded', onReward); }
+function showRewarded(onReward, placement){ adStub(placement || adPlace || 'rewarded', onReward); }
+function rewarded(place, onReward){
+  if (!place){ log('event', 'frame.error', 'ad.rewarded unknown placement'); place = 'ad_rewarded_unknown'; }
+  adPlace = place; log('event', 'ad.rewarded', 'placement=' + place);
+  showRewarded(onReward, place);
+}
 function showInterstitial(onDone){ adStub('interstitial', onDone); }
 // Межуровневую вызывает игра (Андрей 29.10): NEXT LEVEL и RESTART LEVEL после проигрыша — с уровня UI_CFG.INTER_FROM (interDue),
 // дальше go() по onDone. Демо, уровень дня и фигура из showShape — без рекламы.
@@ -6209,7 +6366,7 @@ function adGift(k){
 // Пустой открытый бустер: монет хватает на пачку — магазин с его строкой, иначе реклама сразу (как было).
 function emptyBoost(k){
   const a = emptyBoostAction(G.save, k); log('event', 'booster.empty', k + ' → ' + a + ' coins=' + (G.save.coins || 0));
-  if (a === 'shop') goto('shop', k); else { adPlace = k; showRewarded(() => adGift(k)); }
+  if (a === 'shop') goto('shop', k); else rewarded(rewardedPlace('boost', k), () => adGift(k));
 }
 // Счётчик монет в шапке: показанное значение (во время полёта досчитывает по монетке), пустые бустеры — по монетам.
 function hudCoins(v){ $('coins-n').textContent = v; G.coinShown = v; hudBoosters(true); }
@@ -6588,9 +6745,9 @@ cv.addEventListener('wheel', (e) => {                  // колесо — ма�
   V.pan = pinchPan(V.pan, w, w, V.zoom, z, panLimit(z, V.R)); V.zoom = z;
 }, { passive: false });
 $('cats').addEventListener('click', (e) => { const el = e.target.closest('[data-lock-slot]'); if (!el || !G.s || G.screen !== 'game') return; Sfx.init();
-  const i = +el.dataset.lockSlot; adPlace = 'category slot'; showRewarded(() => { const st = []; G.s = unlockSlot(G.s, i, st); G.loseShown = false; pushSteps(st); }); });
+  const i = +el.dataset.lockSlot; rewarded(rewardedPlace('board', 'slot'), () => { const st = []; G.s = unlockSlot(G.s, i, st); G.loseShown = false; pushSteps(st); }); });
 $('bufp').addEventListener('click', (e) => { const el = e.target.closest('[data-lock-buf]'); if (!el || !G.s || G.screen !== 'game') return; Sfx.init();
-  adPlace = 'tray space'; showRewarded(() => { const st = []; G.s = unlockBuffer(G.s, st); G.loseShown = false; pushSteps(st); }); });
+  rewarded(rewardedPlace('board', 'tray'), () => { const st = []; G.s = unlockBuffer(G.s, st); G.loseShown = false; pushSteps(st); }); });
 $('btn-hint').onclick = () => { Sfx.init(); useHint(); };
 $('btn-magnet').onclick = () => { Sfx.init(); useMagnet(); };
 $('btn-gear').onclick = () => { Sfx.init(); Sfx.play('button'); goto('settings'); };
