@@ -23,7 +23,7 @@
   --shadow-ink:0,26,22;                                                  /*   тень-пятно под фигурой (rgb без альфы) */
   --on-felt:#fff8ea; --on-felt-soft:#bfe8dc;
   --rack:rgba(2,38,34,.34); --rack-edge:rgba(255,255,255,.13);
-  --socket:rgba(0,30,26,.30); --socket-edge:rgba(0,0,0,.18);
+  --socket:rgba(0,30,26,.20);   /* версия 13.1: лунки светлее (было .30) */ --socket-edge:rgba(0,0,0,.18);
   --tile:#fdf8ee; --tile-edge:#d8ccb3; --tile-ink:#3a2a20;
   --gold:#f6cb5f; --gold-hi:#fde39a; --gold-edge:#c08d2a; --gold-ink:#4a2a0e;
   --lacquer:#d9473b; --lacquer-hi:#ef6a55; --lacquer-edge:#982820;
@@ -52,7 +52,7 @@ html,body{margin:0;height:100%;background:var(--felt-lo);color:var(--tile-ink);f
   overflow:hidden;overscroll-behavior:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
 #frame{position:relative;width:min(100vw,var(--frame-w));height:100dvh;height:100svh;margin:0 auto;overflow:hidden;
   background:radial-gradient(var(--felt-dot) 1px, transparent 1.6px) 0 0/7px 7px,
-             radial-gradient(85% 46% at 50% 60%, var(--felt-spot) 0%, var(--felt-hi) 24%, var(--felt) 52%, var(--felt-lo) 100%);
+             radial-gradient(110% 65% at 50% 57%, var(--felt-spot) 0%, var(--felt-hi) 22%, var(--felt) 52%, var(--felt-lo) 100%);   /* версия 13.1: пятно на всю ширину v12 (было 85% 46%) — поле светлее v12 на ~11 % */
   display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 /* шапка: монета с номером уровня, имя фигуры и полоска прогресса по кубикам; шестерёнка справа */
 header{position:relative;display:flex;align-items:center;gap:11px;height:64px;padding:0 12px 0 14px;flex:none}
@@ -203,7 +203,7 @@ header{position:relative;display:flex;align-items:center;gap:11px;height:64px;pa
 #game canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 /* тень-пятно под фигурой (версия 13, аудит A2): эллипс под нижним краем проекции, место и размер — shadowTick (shell.js) */
 #shadow{position:absolute;left:0;top:0;width:100px;height:100px;border-radius:50%;pointer-events:none;opacity:0;will-change:transform;transform-origin:0 0;
-  background:radial-gradient(closest-side, rgba(var(--shadow-ink),.68), rgba(var(--shadow-ink),.32) 55%, rgba(var(--shadow-ink),0) 100%);transition:opacity .25s}
+  background:radial-gradient(closest-side, rgba(var(--shadow-ink),.5), rgba(var(--shadow-ink),.22) 55%, rgba(var(--shadow-ink),0) 100%);transition:opacity .25s}   /* версия 13.1: мягче (было .68 / .32) */
 
 /* бустеры — зелёные таблетки («помощь»): значок, название, счётчик в одну строку; красный оставлен только тревоге */
 footer{display:flex;gap:14px;justify-content:center;padding:6px 16px calc(14px + env(safe-area-inset-bottom));flex:none}

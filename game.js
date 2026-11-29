@@ -1026,7 +1026,7 @@ const UI_CFG = {
   LABEL_MAX_H: 200,         //   высота блока строк (две строки по 64 — 134, остаётся место ленточке категории)
   LABEL_LH: 1.05,           //   межстрочный интервал, доля кегля
   LABEL_MIN_PX: 12,         //   мельче не ужимать (до переносов самые длинные выходили ~16)
-  LABEL_SQUEEZE: 0.66,      //   версия 13: слово 8–10 букв — одной строкой, сжатием по ширине до этой доли (fitLabel o.squeeze), а не переносом
+  LABEL_SQUEEZE: 0.6,       //   версия 13.1 (было 0,66 в v13): слово 8–10 букв — одной строкой, сжатием по ширине до этой доли (fitLabel o.squeeze), а не переносом
   LABEL_SQUEEZE_FLOOR: 46,  //     если кегль на грани не меньше прежней базы (46 px у слов до UX-волн)
   EMOJI_PX: 176,            // картинка на грани (было 128): 69 % плашки; режим small растягивается в том же отношении
   PIC_INSET: 4,             // отступ плашки грани с картинкой, px текстуры (у слов — 8): картинке больше места
@@ -1272,9 +1272,14 @@ const UI_CFG = {
   BOSS_TIP: 'Boss: two shapes in a row \u2014 the tray and categories carry over',
   // --- версия 13: улучшения по аудиту 29.11 (PRT-26, Андрей: «все 10 задач делаем») ---
   // свет (аудит A1): полусфера с тёмным низом в цвет сукна, направленный сильнее, заполняющий слабее — грани разведены по яркости
-  LIGHT13: { hemi: 1.7, ground: 0x7d9f93, key: 2.25, fill: 0.34, bone: 0xfff7ea, gold: 0xf4b430 },
+  // версия 13.1 (Андрей 29.11 с телефона: «кажется, что стало темнее»): светлее v12 — полусфера 2,1 со светлым низом, направленный 1,9,
+  // заполняющий 0,45; верх светлее переда, бока — на 1–3 % темнее переда (замер qa/v131-bright.js). Было в v13: 1,7 / 0x7d9f93 / 2,25 / 0,34
+  LIGHT13: { hemi: 2.1, ground: 0xc4d6cf, key: 1.9, fill: 0.45, bone: 0xfffaf0, gold: 0xf6b833 },
   ICE_RIM: 0.9,             // лёд (A3): плотность края блока по углу взгляда (грань анфас — почти прозрачна, скругления и бока — до 0,9)
-  LABEL_HYST: 0.16,         // одна подпись на кубик (B1): подпись переходит на другую грань, только если та лучше на столько (косинус к камере)
+  // версия 13.1 (Андрей 29.11: «не круто выглядят пустые стороны, пусть слова будут видны»): слово снова на всех гранях, как в v12.
+  // true — одна подпись на кубик (v13, labelTick + пустые плашки); код v13 оставлен под флагом
+  ONE_LABEL: false,
+  LABEL_HYST: 0.16,         // одна подпись на кубик (B1, только при ONE_LABEL): подпись переходит на другую грань, только если та лучше на столько (косинус к камере)
   LABEL_FADE_MS: 160,       //   переход — кроссфейд
   LABEL_FADE_MAX: 12,       //   кроссфейдов за кадр не больше (остальные — сразу): поворот через границу 45° не плодит десятки призраков
   LABEL_STEP_RAD: 0.03,     //   выбор грани пересчитывается, когда фигура повернулась больше чем на столько (или был ход, вход, 250 мс)
@@ -1714,16 +1719,16 @@ function fitLabel(text, measure, o, table){
   }
   const size = Math.max(o.min || 1, Math.floor(best.raw));
   // версия 13 (аудит B2, Андрей 29.11): слово из 8–10 букв, которое ушло бы в перенос («DES-SERTS», «VEHI-CLES»), — одной строкой
-  // узким начертанием: сжатие по ширине sx сначала до 0,8, не хватило — до o.squeeze (0,66), если кегль при этом не меньше o.squeezeFloor и 0,7 кегля с переносом.
+  // узким начертанием: сжатие по ширине sx до o.squeeze (UI_CFG.LABEL_SQUEEZE), если кегль при этом не меньше o.squeezeFloor и 0,7 кегля с переносом.
   // Перенос остаётся словам от 11 букв и тем, кому сжатия не хватило. Без o.squeeze — как было (ключа sx нет).
   if (o.squeeze && best.lines.length > 1 && one[0].length >= 8 && one[0].length <= 10 && !/[\s-]/.test(one[0])){
     const w = measure(one[0], o.max), hmax = Math.min(o.max, o.maxH ? o.maxH / (o.lh || 1) : o.max);
-    for (const lim of [Math.max(o.squeeze, 0.8), o.squeeze]){          // сначала мягкое сжатие (до 0,8), не хватило — до o.squeeze
-      let sz = hmax, sx = Math.min(1, o.maxW / Math.max(1, w * sz / o.max));
-      if (sx < lim){ sx = lim; sz = Math.min(hmax, o.max * o.maxW / (w * sx)); }
-      sz = Math.floor(sz);
-      if (sz >= (o.squeezeFloor || 1) && sz >= size * 0.7) return { lines: one, size: sz, sx: +sx.toFixed(3) };
-    }
+    // версия 13.1: сжимать ровно настолько, чтобы кегль был как можно крупнее (до кегля с переносом v12), но не уже o.squeeze;
+    // в v13 мягкое сжатие 0,8 срабатывало первым и давало кегль на 15–25 % мельче переноса (подписи мельче v12)
+    let sz = hmax, sx = Math.min(1, o.maxW / Math.max(1, w * sz / o.max));
+    if (sx < o.squeeze){ sx = o.squeeze; sz = Math.min(hmax, o.max * o.maxW / (w * sx)); }
+    sz = Math.floor(sz);
+    if (sz >= (o.squeezeFloor || 1) && sz >= size * 0.7) return { lines: one, size: sz, sx: +sx.toFixed(3) };
   }
   return { lines: best.lines, size };
 }
@@ -3748,7 +3753,7 @@ function initGL(){
   V.matGhost = new THREE.MeshStandardMaterial({ color: 0xffc23a, emissive: 0x9a5a00, emissiveIntensity: UI_CFG.WIN_SIL_GLOW, roughness: 0.28, metalness: 0.35, transparent: UI_CFG.WIN_SIL_ALPHA < 1, opacity: UI_CFG.WIN_SIL_ALPHA });
   V.matGhostCrate = V.matGhost.clone(); V.matGhostCrate.color.setHex(0xc08d2a); V.matGhostCrate.emissive.setHex(0x8a4d10);
   // пустые плашки (версия 13, аудит B1): у кубика подпись только на лучше всех видимой грани, остальные — та же плашка без слова
-  V.plateW = canvasTex(c => drawPlate(c, false)); V.plateC = canvasTex(c => drawPlate(c, true));
+  if (UI_CFG.ONE_LABEL){ V.plateW = canvasTex(c => drawPlate(c, false)); V.plateC = canvasTex(c => drawPlate(c, true)); }   // плашки — только для одной подписи на кубик (v13)
   V.ray = new THREE.Raycaster();
   V.ok = true;
   log('event', 'gl.init', 'three r' + THREE.REVISION);
@@ -3883,7 +3888,7 @@ function buildScene(L){
     V.root.add(g);
     // plate — пустая плашка этого кубика (версия 13, одна подпись на кубик: labelTick): общий материал на все кубики того же вида
     // (plateMat: слово / категория × обычная / приглушённая / подсказка / красная) — меньше материалов на кадр; lab — грань с подписью
-    const plate = plateMat(t.kind === 'cat', '', false);
+    const plate = UI_CFG.ONE_LABEL ? plateMat(t.kind === 'cat', '', false) : null;   // версия 13.1: без плашек — слово на всех гранях
     V.meshes[t.id] = { g, body, tex, texKey: ta.key, px: ta.px, mat, plate, plateCat: t.kind === 'cat', lab: -1, ice, faces, myst, duo, home: g.position.clone(), born: 0, gone: 0 };   // born — entryBorn; texKey — ключ пула наклеек
   });
   texDrop();                                     // наклейки, не взятые уровнем (прошлый уровень, другие подписи), — освободить
@@ -4515,7 +4520,7 @@ function labelSet(m, k, fade, t){
   m.labF = { t, p, gh: [mk(m.faces[k], p.in), mk(m.faces[old], p.out)] };
 }
 function labelTick(t){
-  if (!G.s || !V.meshes.length) return;
+  if (!UI_CFG.ONE_LABEL || !G.s || !V.meshes.length) return;   // версия 13.1: по умолчанию слово на всех гранях (как v12)
   // камера в координатах корня (без матриц): грани кубика смотрят по осям DIRS, косинус к камере — компонента направления «кубик → камера»
   // пересчёт выбора — когда фигура повернулась больше чем на LABEL_STEP_RAD, был ход, идёт вход/кроссфейд или прошло 250 мс; иначе — только кроссфейды
   const q = V.root.quaternion, busy = V.labFading > 0 || t < (V.entryEnd || 0) + 60 || G.s.moves !== V.labMoves || t - (V.labT || 0) > 250;
@@ -4639,7 +4644,7 @@ function updateScene(){
     const em = red ? 'red' : glow;                   // наклейка: краснеет вместе с корпусом, светится мятой у подсказки
     if (m.duo) duoGlow(m, em, hk >= 0 ? H.id : -1);   // двусторонний: свечение подсказки — только на её стороне
     else if (em !== (m.em || '')){ m.em = em; const E = { red: [0xff3020, 0.45], hint: [0x22e0a8, U.HINT_STICKER_GLOW], soft: [0x22e0a8, U.HINT_STICKER_GLOW / 2], '': [0x000000, 1] }[em]; m.mat.emissive.setHex(E[0]); m.mat.emissiveIntensity = E[1]; }
-    if (!m.duo){ const pk = em + (dimmed && !glow && !em ? 'd' : ''); if (pk !== m.plKey){ m.plKey = pk; plateUse(m, plateMat(m.plateCat, em, pk.endsWith('d'))); } }
+    if (!m.duo && UI_CFG.ONE_LABEL){ const pk = em + (dimmed && !glow && !em ? 'd' : ''); if (pk !== m.plKey){ m.plKey = pk; plateUse(m, plateMat(m.plateCat, em, pk.endsWith('d'))); } }
     const cv = dimmed && !glow ? dv : 1; if (cv !== m.dimV){ m.dimV = cv; m.mat.color.setScalar(cv); if (m.duo){ m.duo.matA.color.setScalar(cv); m.duo.matB.color.setScalar(cv); } }
     m.g.scale.setScalar(Math.max(0.001, s));
   });
