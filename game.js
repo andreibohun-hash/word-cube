@@ -227,8 +227,9 @@ const CFG = {
   BUF_SLOTS: 4,          // слотов буфера сразу
   BUF_BONUS: 1,          // доп. слотов буфера за рекламу
   BUF_MAX: 6,            // гнёзд лотка в интерфейсе (с рекламным): лоток уровня ≤ 5 (tray_slots, облегчение), +1 за рекламу/ревайв
-  // Облегчение по полосе и уровню (удалённый конфиг, версия 11): лоток и открытые слоты категорий у полосы spec.band — не меньше
-  // глобальных (BUF_SLOTS / CAT_OPEN); spec.tray / spec.cat_open — то же для одного уровня (level_overrides). Только в сторону облегчения.
+  TRAY_MIN: 3,           // наименьший лоток уровня (версия 13.4: tray_slots_by_band / level_overrides.tray — 3–5)
+  // Лоток по полосе и уровню (удалённый конфиг): версия 13.4 — TRAY_BY_BAND[spec.band] и spec.tray (level_overrides) 3–5 применяются как
+  // есть (уровень → полоса → общий BUF_SLOTS), в обе стороны; открытые слоты категорий (версия 11) — не меньше глобального CAT_OPEN.
   TRAY_BY_BAND: {}, CAT_OPEN_BY_BAND: {},
   // Сундук (версия 11): монет за обычный и золотой, с какой позиции линейки (chest_coins / chest_gold_coins / chest_from_level)
   CHEST_COINS: 10, CHEST_GOLD_COINS: 25, CHEST_FROM: 8,
@@ -701,14 +702,16 @@ function finishLevel(li, spec, tiles, crates, catKeys, catNames, sizes, maxD){
     catNames: catNames.slice(), catKeys: catKeys.slice(), catTotal: sizes.slice(), maxDepth: maxD };
 }
 
-// Лоток и открытые слоты категорий уровня: глобальные (tray_slots / cat_slots_open), облегчение полосы (TRAY_BY_BAND / CAT_OPEN_BY_BAND)
-// и уровня (spec.tray / spec.cat_open, level_overrides) — берётся наибольшее; лоток ≤ BUF_MAX − BUF_BONUS (гнездо рекламы остаётся).
+// Лоток и открытые слоты категорий уровня. Лоток (версия 13.4): spec.tray (level_overrides), иначе TRAY_BY_BAND полосы, иначе общий
+// BUF_SLOTS (tray_slots) — первое заданное в [TRAY_MIN, BUF_MAX − BUF_BONUS] берётся как есть (гнездо рекламы остаётся); пустые ключи — как
+// до 13.4. Слоты категорий: глобальный CAT_OPEN, полоса CAT_OPEN_BY_BAND и уровень spec.cat_open — берётся наибольшее (облегчение).
 function levelEase(spec){
-  const b = spec && spec.band, n = (v) => (v | 0) || 0;
-  return { tray: Math.min(CFG.BUF_MAX - CFG.BUF_BONUS, Math.max(CFG.BUF_SLOTS, n(CFG.TRAY_BY_BAND[b]), n(spec && spec.tray))),
+  const b = spec && spec.band, n = (v) => (v | 0) || 0, hi = CFG.BUF_MAX - CFG.BUF_BONUS, ok = (v) => v >= CFG.TRAY_MIN && v <= hi;
+  const own = n(spec && spec.tray), band = n(CFG.TRAY_BY_BAND[b]);
+  return { tray: ok(own) ? own : ok(band) ? band : Math.min(hi, Math.max(CFG.TRAY_MIN, CFG.BUF_SLOTS)),
     catOpen: Math.min(CFG.CAT_SLOTS, Math.max(CFG.CAT_OPEN, n(CFG.CAT_OPEN_BY_BAND[b]), n(spec && spec.cat_open))) };
 }
-// extra — мест лотка сверх уровня (оболочка: assist_after_fails), не больше BUF_MAX − BUF_BONUS вместе с лотком уровня.
+// extra — мест лотка сверх уровня (оболочка: assist_after_fails), не больше BUF_MAX − BUF_BONUS вместе с лотком уровня (лоток 3 → 4).
 function newState(L, extra){
   const ez = levelEase(L.spec), cap = Math.min(CFG.BUF_MAX - CFG.BUF_BONUS, ez.tray + (extra | 0));
   return { L, li: L.li, alive: new Uint8Array(L.tiles.length).fill(1), crate: new Uint8Array(L.crates.length).fill(1),
@@ -716,7 +719,7 @@ function newState(L, extra){
     buffer: [], bufCap: cap, bufBase: cap, lost: false, lostTile: -1, moves: 0, frozen: Uint8Array.from(L.tiles, t => t.ice ? 1 : 0),
     hidden: Uint8Array.from(L.tiles, t => t.mystery ? 1 : 0), stage: 0 };   // stage — фигура босса (лаборатория), у прочих 0
 }
-// Предел лотка с рекламным местом (ревайв, реклама): лоток уровня + BUF_BONUS, не больше BUF_MAX.
+// Предел лотка с рекламным местом (ревайв, реклама): лоток попытки + BUF_BONUS, не больше BUF_MAX (лоток 3 → ревайв или «▶ AD» → 4).
 function trayMax(s){ return Math.min(CFG.BUF_MAX, (s.bufBase || CFG.BUF_SLOTS) + CFG.BUF_BONUS); }
 function createState(li){ return newState(buildLevel(li)); }
 function cloneState(s){
@@ -2332,7 +2335,7 @@ function parseLevelOrder(v, N){
   return { order: out.every((x, i) => x === i) ? null : out, err: null };
 }
 // tray_slots_by_band / cat_open_by_band: { easy, mid, hard } → только целые в [lo, hi]; прочие ключи и значения отбрасываются.
-// Облегчение «не меньше глобального» обеспечивает levelEase (ПРАВИЛА): меньшее значение ничего не меняет.
+// Как применяется — levelEase (ПРАВИЛА): лоток полосы (3–5, версия 13.4) — как есть; слоты категорий — не меньше глобального.
 function parseBandMap(v, lo, hi){
   if (typeof v === 'string'){ try { v = JSON.parse(v); } catch (e) { return {}; } }
   const out = {}; if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
@@ -3297,7 +3300,7 @@ function readSdkConfig(){
     CFG.CAT_OPEN = int(pfSdk.config.get("cat_slots_open", 2), CFG.CAT_OPEN, 2, CFG.CAT_SLOTS); // открытых слотов категорий с начала уровня
     CFG.MAGNET_PULL = int(pfSdk.config.get("magnet_pull", 3), CFG.MAGNET_PULL, 1, 6);
     // версия 11 (PRT-26, 29.11): облегчение по полосе (только легче), помощь после проигрышей подряд, сундук, порядок уровней
-    CFG.TRAY_BY_BAND = parseBandMap(pfSdk.config.get("tray_slots_by_band", {}), 4, 5);
+    CFG.TRAY_BY_BAND = parseBandMap(pfSdk.config.get("tray_slots_by_band", {}), CFG.TRAY_MIN, 5);   // версия 13.4: 3–5, как есть (не меньше tray_slots — уже нет)
     CFG.CAT_OPEN_BY_BAND = parseBandMap(pfSdk.config.get("cat_open_by_band", {}), 2, CFG.CAT_SLOTS);
     RC.assist = int(pfSdk.config.get("assist_after_fails", 0), 0, 0, 100);
     RC.start_from_menu = val(pfSdk.config.get("start_from_menu", false)) === true;   // версия 13: true — старт с меню (по умолчанию сразу уровень)
@@ -3342,10 +3345,10 @@ function posOfLevel(n){ return LEVELS.findIndex((sp, p) => (sp.n || p + 1) === n
 // level_overrides: { "12": { "K": 5, "ice": 0 } } — правка уровня (номер в levels.json) без сборки. Поля раскладки: K (2–9 категорий),
 // bury (0–1), ice / mystery / chains (0–6), shape (ключ из SHAPES), seed — только у уровней линейки v2 (Picto): у глубоких уровней v3
 // раскладка подобрана под коридор, новый сид или фигура дали бы уровень без подбора — такие поля отклоняются (в журнал). Облегчение
-// одного уровня (версия 11), у любых: tray (лоток 4–5), cat_open (открытых слотов категорий 2–4). Не собралась раскладка — правка отменяется.
+// одного уровня (версия 11), у любых: tray (лоток 3–5, с версии 13.4 как есть — и меньше общего), cat_open (открытых слотов категорий 2–4). Не собралась раскладка — правка отменяется.
 function applyLevelOverrides(o){
   if (!o || typeof o !== 'object') return;
-  const LIM = { K: [2, 9], bury: [0, 1], ice: [0, 6], mystery: [0, 6], chains: [0, 6], seed: [0, 1e9] }, EASE = { tray: [4, 5], cat_open: [2, CFG.CAT_SLOTS] };
+  const LIM = { K: [2, 9], bury: [0, 1], ice: [0, 6], mystery: [0, 6], chains: [0, 6], seed: [0, 1e9] }, EASE = { tray: [CFG.TRAY_MIN, 5], cat_open: [2, CFG.CAT_SLOTS] };
   for (const key of Object.keys(o)){
     const li = posOfLevel(parseInt(key, 10)), ov = o[key]; if (!(li >= 0 && li < LEVELS.length) || !ov || typeof ov !== 'object') continue;
     const was = Object.assign({}, LEVELS[li]), next = {}, deep = !!LEVELS[li].deep;
@@ -5032,7 +5035,7 @@ function renderPanels(sn){
     log('fx.start', 'themeReveal', 'cat=' + L.catNames[sl.cat] + ' slot=' + i); setTimeout(() => log('fx.end', 'themeReveal'), 700); }
   G.streakDrawn = G.streak;
   let h = '';
-  for (let j = 0, J = G.s ? trayMax(G.s) : CFG.BUF_SLOTS + CFG.BUF_BONUS; j < J; j++){   // гнёзд — лоток уровня + рекламное (облегчение до 5 + 1)
+  for (let j = 0, J = G.s ? trayMax(G.s) : CFG.BUF_SLOTS + CFG.BUF_BONUS; j < J; j++){   // гнёзд — лоток уровня + рекламное (3–5 + 1)
     if (j >= sn.bufCap){ h += '<div class="slot locked" data-lock-buf="1">' + LOCK_SVG + '<span class="adtag">▶ AD</span></div>'; continue; }
     const id = sn.buffer[j];
     if (id === undefined){ h += '<div class="slot sock" data-buf="' + j + '"><i class="ghost-tile"></i></div>'; continue; }   // пустое — лунка (версия 13; контур плитки U5 скрыт)
