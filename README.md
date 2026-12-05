@@ -32,7 +32,20 @@
 - loop_from_level — с какого уровня линейка идёт по кругу после последнего (300-го) (новые раскладки тех же шаблонов), 13; ключ endless_from_level больше не читается;
 - level_overrides — правка уровня без сборки, например {"12":{"K":5,"ice":0}}: K (2–9 категорий), bury (0–1), ice / mystery / chains (0–6), shape, seed; если раскладка не собирается, правка отменяется.
 - tray_slots_by_band — лоток по полосе сложности уровня (easy / mid / hard): объект JSON (можно строкой), значения — целые 3–5, применяются как есть (в том числе меньше tray_slots); полоса без значения берёт tray_slots; по умолчанию {} — у всех уровней tray_slots, как раньше. Пример: {"hard":3} — сложные уровни с лотком 3 (в интерфейсе 3 гнезда, закрытое «▶ AD» и «Tray 0/3»), лёгкие и средние — с 4. Ревайв «+1 TRAY SPACE» и гнездо «▶ AD» на поле дают +1 место (3 → 4). Значения вне 3–5 и другие ключи отбрасываются. Для одного уровня — поле tray (3–5) в level_overrides, оно сильнее полосы: {"9":{"tray":3}}.
+- revive_tray_add — сколько мест лотка даёт ревайв, 1 (можно 2: лоток 4 → 6, 5 → 7); гнездо «▶ AD» на поле по-прежнему +1.
+- revive_bonus — что даёт ревайв, строка: "tray" — только место в лотке, "slot" — только слот категории, "tray_slot" — как раньше (место в лотке, ссылкой — слот; лоток на пределе — слот), "tray+hint" / "tray+magnet" — как "tray_slot" и бесплатный заряд бустера в придачу; по умолчанию "tray_slot". Кнопка пишет фактический бонус: «▶ +2 TRAY SPACES + FREE HINT». Места рекламы те же: ad_rewarded_revive_tray / ad_rewarded_revive_category; событие revive.offer пишет bonus, add, gift.
+- revive_max_per_level — сколько ревайвов за попытку уровня, 0–3 (0 — ревайва нет, только рестарт); по умолчанию без предела.
+- revive_from_level — с какого уровня предлагать ревайв, 1.
+- hard_badge — плашка сложного уровня (полоса hard): заставка «HARD LEVEL» на старте, красный номер и метка HARD в шапке, метка на карте, «Hard level complete!»; true; false — выключает всё это.
+- level_overrides для глубоких уровней Word: tray (3–5) и band ("easy" / "mid" / "hard" — полоса уровня, от неё tray_slots_by_band, cat_open_by_band, coins_band и плашка HARD) — для любого номера 1–300, например {"19":{"band":"hard"},"26":{"band":"mid","tray":5}}.
 
+События уровня для аналитики (версия 14). Отдельного API событий у pfSdk в игре нет — игра пишет строки журнала в консоль: `[game] {"t":…,"kind":"event","name":"<имя>","info":"ключ=значение ключ=значение …"}`. Просьба к обёртке — превращать их в события аналитики так:
+- level.start (info: level=N tiles=… cats=… …) — старт попытки → level_started.
+- level.lose (info: level=N moves=M revive_n=K place=0.000–1.000 bonus=tray+1|tray+2|slot|none free=true|false [gift=hint|magnet]) — показано окно проигрыша, в том числе перед ревайвом; revive_n — сколько ревайвов уже взято в этой попытке (окно № K+1), place — доля снятых кубиков в момент проигрыша, bonus — что предлагает главная кнопка (none — ревайва нет, только рестарт), free — бесплатный ли ревайв. Рекомендуем слать здесь level_failed (окно = провал) с полями revive_n, bonus, place, free. Если level_failed должен сохранить прежний смысл (окончательный проигрыш), слать отдельное событие level_lose_window с теми же полями.
+- revive.used (info: level=N revive_n=K bonus=tray+1|slot free=true|false placement=ad_rewarded_revive_tray|ad_rewarded_revive_category|none [gift=…]) — ревайв взят, попытка продолжена → revive_taken (K — номер этого ревайва в попытке).
+- level.win (info: level=N moves=M revives=K card=…) — победа → level_completed с revives_in_attempt=K.
+- level.restart (с паузы) и level.quit (выход, reason=…) — как раньше; окончательный проигрыш попытки — это рестарт или выход после окна level.lose.
+- revive.offer и lose.offer — служебные (что показано на кнопках), как раньше.
 
 ## Build layout
 
